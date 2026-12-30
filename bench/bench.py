@@ -45,7 +45,8 @@ def main():
         subprocess.run(["gcc", "-O3", "-march=native", "-mprefer-vector-width=512", "-fopenmp", str(HERE / "slow.c"), "-o", f"{d}/slow"], check=True)
 
         def c(name, n, threads=1):
-            return float(subprocess.run([f"{d}/slow", name, str(n), str(threads)], capture_output=True, text=True, check=True).stdout.split()[0])
+            """The best of three runs."""
+            return min(float(subprocess.run([f"{d}/slow", name, str(n), str(threads)], capture_output=True, text=True, check=True).stdout.split()[0]) for _ in range(3))
         print(f"{'':16}{'items':>12}{'Python':>16}{'C, 1 thread':>16}{'C, 4 threads':>16}{'naiv':>10}{'C / naiv':>12}")
         for name, (power, few, some) in PROGRAMS.items():
             program = getattr(orders if name == "charged_twice" else classics, name)

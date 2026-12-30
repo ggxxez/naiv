@@ -136,6 +136,10 @@ class Maker:
         if self.r.random() < 0.35:
             return self.statements()
         head = "def f(a, b, k):\n    n = len(a)\n"
+        if self.r.random() < 0.15:  # leave early, and then compute something that would have failed
+            early = self.pick("if n == 0:", "if not any(x > 0 for x in a):", "if k == 0:", "if n < 3:")
+            made = self.pick("m = max(a)", "m = sum(a) // k", "m = min(x for x in b if x != a[0])", "m = a[2]", "m = [n // k for x in range(n // k)][0]", "m = sum(x for x in a if x > 0)")
+            return head + f"    {early}\n        return -1\n    {made}\n    return m + {self.reduction([]).replace('k', self.pick('m', 'k', 'k'))}\n"
         shape = self.pick("list", "list", "whole", "whole", "up", "up", "down", "table", "special")
         if shape == "special":
             inside = self.pick("0 <= i-p < n", "p <= i if i-p < n", "0 <= p-i", "p+i < n", "i-p >= 0 if i-p < len(b)", "0 <= i-p < n if a[p] > k", "0 <= i-p < n if b[i-p] != k")

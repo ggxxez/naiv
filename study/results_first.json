@@ -1,0 +1,1437 @@
+[
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "overlaps",
+  "lines": 13,
+  "characters": 521,
+  "verdict": "right",
+  "seconds": 0.689,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "bigger_before",
+  "lines": 29,
+  "characters": 1229,
+  "verdict": "right",
+  "seconds": 0.27,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "songs",
+  "lines": 14,
+  "characters": 435,
+  "verdict": "right",
+  "seconds": 0.047,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "steady_climb",
+  "lines": 20,
+  "characters": 850,
+  "verdict": "right",
+  "seconds": 0.542,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "bus_trip",
+  "lines": 37,
+  "characters": 1200,
+  "verdict": "right",
+  "seconds": 0.065,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "hold",
+  "lines": 10,
+  "characters": 333,
+  "verdict": "right",
+  "seconds": 0.022,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "near_twins",
+  "lines": 23,
+  "characters": 1191,
+  "verdict": "right",
+  "seconds": 0.89,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "cooler_by",
+  "lines": 12,
+  "characters": 426,
+  "verdict": "right",
+  "seconds": 0.094,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "peaks",
+  "lines": 23,
+  "characters": 951,
+  "verdict": "right",
+  "seconds": 0.799,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "weighted_distance",
+  "lines": 14,
+  "characters": 503,
+  "verdict": "right",
+  "seconds": 0.128,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "runs_with_sum",
+  "lines": 13,
+  "characters": 365,
+  "verdict": "right",
+  "seconds": 0.136,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "longest_within",
+  "lines": 15,
+  "characters": 550,
+  "verdict": "right",
+  "seconds": 0.037,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "bargains",
+  "lines": 17,
+  "characters": 701,
+  "verdict": "right",
+  "seconds": 0.158,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "doubled",
+  "lines": 18,
+  "characters": 730,
+  "verdict": "right",
+  "seconds": 0.573,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "echo",
+  "lines": 77,
+  "characters": 2785,
+  "verdict": "right",
+  "seconds": 2.639,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "last_bigger",
+  "lines": 11,
+  "characters": 363,
+  "verdict": "right",
+  "seconds": 0.089,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "loudest",
+  "lines": 14,
+  "characters": 520,
+  "verdict": "right",
+  "seconds": 0.077,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "mixed_pairs",
+  "lines": 22,
+  "characters": 732,
+  "verdict": "right",
+  "seconds": 0.157,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "job_chain",
+  "lines": 19,
+  "characters": 852,
+  "verdict": "right",
+  "seconds": 0.531,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "cheaper_total",
+  "lines": 16,
+  "characters": 641,
+  "verdict": "right",
+  "seconds": 0.4,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "repeated",
+  "lines": 12,
+  "characters": 318,
+  "verdict": "right",
+  "seconds": 0.088,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "cut_costs",
+  "lines": 34,
+  "characters": 1066,
+  "verdict": "right",
+  "seconds": 0.052,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "in_range",
+  "lines": 11,
+  "characters": 493,
+  "verdict": "right",
+  "seconds": 0.248,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "cpp",
+  "task": "two_windows",
+  "lines": 12,
+  "characters": 568,
+  "verdict": "right",
+  "seconds": 0.04,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "overlaps",
+  "lines": 3,
+  "characters": 189,
+  "verdict": "right",
+  "seconds": 1.764,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "bigger_before",
+  "lines": 2,
+  "characters": 193,
+  "verdict": "right",
+  "seconds": 0.698,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "songs",
+  "lines": 4,
+  "characters": 188,
+  "verdict": "right",
+  "seconds": 0.198,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "steady_climb",
+  "lines": 8,
+  "characters": 277,
+  "verdict": "right",
+  "seconds": 0.867,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "bus_trip",
+  "lines": 6,
+  "characters": 226,
+  "verdict": "refused",
+  "detail": "line 5: cost is read where it may not be final yet\n  hint: fill the table in order, each entry from earlier ones: for i in range(n): for j in range(i): t[i] = max(t[i], t[j] + 1)"
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "hold",
+  "lines": 3,
+  "characters": 174,
+  "verdict": "right",
+  "seconds": 0.056,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "near_twins",
+  "lines": 3,
+  "characters": 200,
+  "verdict": "right",
+  "seconds": 2.22,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "cooler_by",
+  "lines": 2,
+  "characters": 132,
+  "verdict": "right",
+  "seconds": 0.234,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "peaks",
+  "lines": 3,
+  "characters": 156,
+  "verdict": "right",
+  "seconds": 0.365,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "weighted_distance",
+  "lines": 3,
+  "characters": 162,
+  "verdict": "right",
+  "seconds": 1.218,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "runs_with_sum",
+  "lines": 3,
+  "characters": 151,
+  "verdict": "right",
+  "seconds": 0.341,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "longest_within",
+  "lines": 3,
+  "characters": 175,
+  "verdict": "right",
+  "seconds": 0.443,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "bargains",
+  "lines": 3,
+  "characters": 192,
+  "verdict": "right",
+  "seconds": 0.952,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "doubled",
+  "lines": 3,
+  "characters": 128,
+  "verdict": "right",
+  "seconds": 0.505,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "echo",
+  "lines": 2,
+  "characters": 165,
+  "verdict": "right",
+  "seconds": 0.757,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "last_bigger",
+  "lines": 2,
+  "characters": 133,
+  "verdict": "right",
+  "seconds": 0.563,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "loudest",
+  "lines": 3,
+  "characters": 138,
+  "verdict": "right",
+  "seconds": 0.165,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "mixed_pairs",
+  "lines": 3,
+  "characters": 187,
+  "verdict": "right",
+  "seconds": 0.643,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "job_chain",
+  "lines": 9,
+  "characters": 308,
+  "verdict": "right",
+  "seconds": 1.015,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "cheaper_total",
+  "lines": 2,
+  "characters": 144,
+  "verdict": "right",
+  "seconds": 0.359,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "repeated",
+  "lines": 2,
+  "characters": 87,
+  "verdict": "right",
+  "seconds": 0.794,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "cut_costs",
+  "lines": 6,
+  "characters": 200,
+  "verdict": "refused",
+  "detail": "line 5: dp is read where it may not be final yet\n  hint: fill the table in order, each entry from earlier ones: for i in range(n): for j in range(i): t[i] = max(t[i], t[j] + 1)"
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "in_range",
+  "lines": 2,
+  "characters": 167,
+  "verdict": "right",
+  "seconds": 1.091,
+  "detail": ""
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "task": "two_windows",
+  "lines": 3,
+  "characters": 176,
+  "verdict": "refused",
+  "detail": "line 2: range of a float"
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "overlaps",
+  "lines": 13,
+  "characters": 537,
+  "verdict": "right",
+  "seconds": 0.651,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "bigger_before",
+  "lines": 26,
+  "characters": 1044,
+  "verdict": "right",
+  "seconds": 0.216,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "songs",
+  "lines": 28,
+  "characters": 854,
+  "verdict": "right",
+  "seconds": 0.073,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "steady_climb",
+  "lines": 10,
+  "characters": 375,
+  "verdict": "right",
+  "seconds": 0.064,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "bus_trip",
+  "lines": 23,
+  "characters": 870,
+  "verdict": "right",
+  "seconds": 0.06,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "hold",
+  "lines": 9,
+  "characters": 323,
+  "verdict": "right",
+  "seconds": 0.029,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "near_twins",
+  "lines": 27,
+  "characters": 1021,
+  "verdict": "right",
+  "seconds": 0.242,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "cooler_by",
+  "lines": 12,
+  "characters": 374,
+  "verdict": "right",
+  "seconds": 0.075,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "peaks",
+  "lines": 20,
+  "characters": 809,
+  "verdict": "right",
+  "seconds": 0.214,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "weighted_distance",
+  "lines": 14,
+  "characters": 537,
+  "verdict": "right",
+  "seconds": 0.136,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "runs_with_sum",
+  "lines": 31,
+  "characters": 964,
+  "verdict": "right",
+  "seconds": 0.089,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "longest_within",
+  "lines": 16,
+  "characters": 537,
+  "verdict": "right",
+  "seconds": 0.049,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "bargains",
+  "lines": 13,
+  "characters": 551,
+  "verdict": "right",
+  "seconds": 0.159,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "doubled",
+  "lines": 18,
+  "characters": 634,
+  "verdict": "right",
+  "seconds": 0.196,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "echo",
+  "lines": 83,
+  "characters": 3526,
+  "verdict": "right",
+  "seconds": 0.78,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "last_bigger",
+  "lines": 10,
+  "characters": 315,
+  "verdict": "right",
+  "seconds": 0.089,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "loudest",
+  "lines": 7,
+  "characters": 281,
+  "verdict": "right",
+  "seconds": 0.057,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "mixed_pairs",
+  "lines": 16,
+  "characters": 551,
+  "verdict": "right",
+  "seconds": 0.177,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "job_chain",
+  "lines": 17,
+  "characters": 696,
+  "verdict": "right",
+  "seconds": 0.59,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "cheaper_total",
+  "lines": 20,
+  "characters": 672,
+  "verdict": "right",
+  "seconds": 0.241,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "repeated",
+  "lines": 8,
+  "characters": 261,
+  "verdict": "right",
+  "seconds": 0.086,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "cut_costs",
+  "lines": 28,
+  "characters": 976,
+  "verdict": "right",
+  "seconds": 0.042,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "in_range",
+  "lines": 10,
+  "characters": 467,
+  "verdict": "right",
+  "seconds": 0.304,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "task": "two_windows",
+  "lines": 16,
+  "characters": 480,
+  "verdict": "right",
+  "seconds": 0.035,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "overlaps",
+  "lines": 3,
+  "characters": 190,
+  "verdict": "right",
+  "seconds": 1.827,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "bigger_before",
+  "lines": 2,
+  "characters": 194,
+  "verdict": "right",
+  "seconds": 0.542,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "songs",
+  "lines": 3,
+  "characters": 181,
+  "verdict": "right",
+  "seconds": 0.15,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "steady_climb",
+  "lines": 8,
+  "characters": 278,
+  "verdict": "right",
+  "seconds": 1.108,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "bus_trip",
+  "lines": 8,
+  "characters": 270,
+  "verdict": "refused",
+  "detail": "line 4: this assignment"
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "hold",
+  "lines": 4,
+  "characters": 191,
+  "verdict": "right",
+  "seconds": 0.07,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "near_twins",
+  "lines": 3,
+  "characters": 201,
+  "verdict": "right",
+  "seconds": 2.46,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "cooler_by",
+  "lines": 2,
+  "characters": 133,
+  "verdict": "right",
+  "seconds": 0.258,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "peaks",
+  "lines": 5,
+  "characters": 250,
+  "verdict": "right",
+  "seconds": 0.381,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "weighted_distance",
+  "lines": 3,
+  "characters": 163,
+  "verdict": "right",
+  "seconds": 0.977,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "runs_with_sum",
+  "lines": 4,
+  "characters": 203,
+  "verdict": "right",
+  "seconds": 0.3,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "longest_within",
+  "lines": 4,
+  "characters": 223,
+  "verdict": "right",
+  "seconds": 0.472,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "bargains",
+  "lines": 3,
+  "characters": 193,
+  "verdict": "right",
+  "seconds": 1.009,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "doubled",
+  "lines": 3,
+  "characters": 129,
+  "verdict": "right",
+  "seconds": 0.506,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "echo",
+  "lines": 2,
+  "characters": 162,
+  "verdict": "right",
+  "seconds": 0.725,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "last_bigger",
+  "lines": 2,
+  "characters": 134,
+  "verdict": "right",
+  "seconds": 0.658,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "loudest",
+  "lines": 3,
+  "characters": 139,
+  "verdict": "right",
+  "seconds": 0.196,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "mixed_pairs",
+  "lines": 3,
+  "characters": 188,
+  "verdict": "right",
+  "seconds": 0.544,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "job_chain",
+  "lines": 8,
+  "characters": 301,
+  "verdict": "right",
+  "seconds": 1.007,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "cheaper_total",
+  "lines": 2,
+  "characters": 145,
+  "verdict": "right",
+  "seconds": 0.314,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "repeated",
+  "lines": 4,
+  "characters": 178,
+  "verdict": "right",
+  "seconds": 0.297,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "cut_costs",
+  "lines": 9,
+  "characters": 297,
+  "verdict": "refused",
+  "detail": "line 5: this assignment"
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "in_range",
+  "lines": 2,
+  "characters": 174,
+  "verdict": "right",
+  "seconds": 1.219,
+  "detail": ""
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "task": "two_windows",
+  "lines": 4,
+  "characters": 184,
+  "verdict": "right",
+  "seconds": 0.12,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "overlaps",
+  "lines": 3,
+  "characters": 190,
+  "verdict": "right",
+  "seconds": 2.263,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "bigger_before",
+  "lines": 2,
+  "characters": 196,
+  "verdict": "right",
+  "seconds": 0.617,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "songs",
+  "lines": 3,
+  "characters": 181,
+  "verdict": "right",
+  "seconds": 0.211,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "steady_climb",
+  "lines": 8,
+  "characters": 278,
+  "verdict": "right",
+  "seconds": 0.965,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "bus_trip",
+  "lines": 4,
+  "characters": 215,
+  "verdict": "right",
+  "seconds": 0.81,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "hold",
+  "lines": 4,
+  "characters": 191,
+  "verdict": "right",
+  "seconds": 0.075,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "near_twins",
+  "lines": 3,
+  "characters": 194,
+  "verdict": "right",
+  "seconds": 2.636,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "cooler_by",
+  "lines": 2,
+  "characters": 151,
+  "verdict": "right",
+  "seconds": 0.263,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "peaks",
+  "lines": 5,
+  "characters": 250,
+  "verdict": "right",
+  "seconds": 0.377,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "weighted_distance",
+  "lines": 3,
+  "characters": 163,
+  "verdict": "right",
+  "seconds": 0.877,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "runs_with_sum",
+  "lines": 3,
+  "characters": 152,
+  "verdict": "right",
+  "seconds": 0.274,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "longest_within",
+  "lines": 3,
+  "characters": 176,
+  "verdict": "right",
+  "seconds": 0.351,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "bargains",
+  "lines": 3,
+  "characters": 193,
+  "verdict": "right",
+  "seconds": 0.938,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "doubled",
+  "lines": 3,
+  "characters": 129,
+  "verdict": "right",
+  "seconds": 0.637,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "echo",
+  "lines": 2,
+  "characters": 162,
+  "verdict": "right",
+  "seconds": 0.827,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "last_bigger",
+  "lines": 2,
+  "characters": 134,
+  "verdict": "right",
+  "seconds": 0.622,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "loudest",
+  "lines": 3,
+  "characters": 139,
+  "verdict": "right",
+  "seconds": 0.214,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "mixed_pairs",
+  "lines": 3,
+  "characters": 188,
+  "verdict": "right",
+  "seconds": 0.484,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "job_chain",
+  "lines": 8,
+  "characters": 303,
+  "verdict": "right",
+  "seconds": 0.864,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "cheaper_total",
+  "lines": 2,
+  "characters": 145,
+  "verdict": "right",
+  "seconds": 0.317,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "repeated",
+  "lines": 3,
+  "characters": 160,
+  "verdict": "right",
+  "seconds": 0.316,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "cut_costs",
+  "lines": 4,
+  "characters": 187,
+  "verdict": "right",
+  "seconds": 0.862,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "in_range",
+  "lines": 2,
+  "characters": 174,
+  "verdict": "right",
+  "seconds": 0.632,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "two_windows",
+  "lines": 4,
+  "characters": 206,
+  "verdict": "right",
+  "seconds": 0.129,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "overlaps",
+  "lines": 28,
+  "characters": 939,
+  "verdict": "right",
+  "seconds": 0.465,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "bigger_before",
+  "lines": 51,
+  "characters": 1582,
+  "verdict": "right",
+  "seconds": 0.184,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "songs",
+  "lines": 62,
+  "characters": 1833,
+  "verdict": "right",
+  "seconds": 0.025,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "steady_climb",
+  "lines": 25,
+  "characters": 920,
+  "verdict": "right",
+  "seconds": 0.028,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "bus_trip",
+  "lines": 25,
+  "characters": 824,
+  "verdict": "right",
+  "seconds": 0.066,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "hold",
+  "lines": 14,
+  "characters": 407,
+  "verdict": "right",
+  "seconds": 0.022,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "near_twins",
+  "lines": 39,
+  "characters": 1493,
+  "verdict": "right",
+  "seconds": 0.222,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "cooler_by",
+  "lines": 13,
+  "characters": 414,
+  "verdict": "right",
+  "seconds": 0.062,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "peaks",
+  "lines": 23,
+  "characters": 823,
+  "verdict": "right",
+  "seconds": 0.15,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "weighted_distance",
+  "lines": 15,
+  "characters": 602,
+  "verdict": "right",
+  "seconds": 0.118,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "runs_with_sum",
+  "lines": 33,
+  "characters": 998,
+  "verdict": "right",
+  "seconds": 0.069,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "longest_within",
+  "lines": 19,
+  "characters": 633,
+  "verdict": "right",
+  "seconds": 0.039,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "bargains",
+  "lines": 18,
+  "characters": 692,
+  "verdict": "right",
+  "seconds": 0.124,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "doubled",
+  "lines": 39,
+  "characters": 1221,
+  "verdict": "right",
+  "seconds": 0.174,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "echo",
+  "lines": 183,
+  "characters": 5961,
+  "verdict": "right",
+  "seconds": 0.237,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "last_bigger",
+  "lines": 10,
+  "characters": 294,
+  "verdict": "right",
+  "seconds": 0.061,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "loudest",
+  "lines": 12,
+  "characters": 448,
+  "verdict": "right",
+  "seconds": 0.062,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "mixed_pairs",
+  "lines": 23,
+  "characters": 782,
+  "verdict": "right",
+  "seconds": 0.184,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "job_chain",
+  "lines": 34,
+  "characters": 1240,
+  "verdict": "right",
+  "seconds": 0.551,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "cheaper_total",
+  "lines": 23,
+  "characters": 865,
+  "verdict": "right",
+  "seconds": 0.247,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "repeated",
+  "lines": 14,
+  "characters": 339,
+  "verdict": "right",
+  "seconds": 0.089,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "cut_costs",
+  "lines": 32,
+  "characters": 979,
+  "verdict": "right",
+  "seconds": 0.055,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "in_range",
+  "lines": 30,
+  "characters": 1033,
+  "verdict": "right",
+  "seconds": 0.217,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "task": "two_windows",
+  "lines": 16,
+  "characters": 576,
+  "verdict": "right",
+  "seconds": 0.031,
+  "detail": ""
+ }
+]

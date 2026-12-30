@@ -6,7 +6,7 @@
   "lines": 13,
   "characters": 521,
   "verdict": "right",
-  "seconds": 0.689,
+  "seconds": 0.622,
   "detail": ""
  },
  {
@@ -16,7 +16,7 @@
   "lines": 29,
   "characters": 1229,
   "verdict": "right",
-  "seconds": 0.27,
+  "seconds": 0.269,
   "detail": ""
  },
  {
@@ -26,7 +26,7 @@
   "lines": 14,
   "characters": 435,
   "verdict": "right",
-  "seconds": 0.047,
+  "seconds": 0.037,
   "detail": ""
  },
  {
@@ -36,7 +36,7 @@
   "lines": 20,
   "characters": 850,
   "verdict": "right",
-  "seconds": 0.542,
+  "seconds": 0.475,
   "detail": ""
  },
  {
@@ -46,7 +46,7 @@
   "lines": 37,
   "characters": 1200,
   "verdict": "right",
-  "seconds": 0.065,
+  "seconds": 0.072,
   "detail": ""
  },
  {
@@ -56,7 +56,7 @@
   "lines": 10,
   "characters": 333,
   "verdict": "right",
-  "seconds": 0.022,
+  "seconds": 0.028,
   "detail": ""
  },
  {
@@ -66,7 +66,7 @@
   "lines": 23,
   "characters": 1191,
   "verdict": "right",
-  "seconds": 0.89,
+  "seconds": 0.821,
   "detail": ""
  },
  {
@@ -76,7 +76,7 @@
   "lines": 12,
   "characters": 426,
   "verdict": "right",
-  "seconds": 0.094,
+  "seconds": 0.06,
   "detail": ""
  },
  {
@@ -86,7 +86,7 @@
   "lines": 23,
   "characters": 951,
   "verdict": "right",
-  "seconds": 0.799,
+  "seconds": 0.722,
   "detail": ""
  },
  {
@@ -96,7 +96,7 @@
   "lines": 14,
   "characters": 503,
   "verdict": "right",
-  "seconds": 0.128,
+  "seconds": 0.12,
   "detail": ""
  },
  {
@@ -106,7 +106,7 @@
   "lines": 13,
   "characters": 365,
   "verdict": "right",
-  "seconds": 0.136,
+  "seconds": 0.077,
   "detail": ""
  },
  {
@@ -116,7 +116,7 @@
   "lines": 15,
   "characters": 550,
   "verdict": "right",
-  "seconds": 0.037,
+  "seconds": 0.032,
   "detail": ""
  },
  {
@@ -126,7 +126,7 @@
   "lines": 17,
   "characters": 701,
   "verdict": "right",
-  "seconds": 0.158,
+  "seconds": 0.148,
   "detail": ""
  },
  {
@@ -136,7 +136,7 @@
   "lines": 18,
   "characters": 730,
   "verdict": "right",
-  "seconds": 0.573,
+  "seconds": 0.458,
   "detail": ""
  },
  {
@@ -146,7 +146,7 @@
   "lines": 77,
   "characters": 2785,
   "verdict": "right",
-  "seconds": 2.639,
+  "seconds": 2.485,
   "detail": ""
  },
  {
@@ -156,7 +156,7 @@
   "lines": 11,
   "characters": 363,
   "verdict": "right",
-  "seconds": 0.089,
+  "seconds": 0.059,
   "detail": ""
  },
  {
@@ -166,7 +166,7 @@
   "lines": 14,
   "characters": 520,
   "verdict": "right",
-  "seconds": 0.077,
+  "seconds": 0.059,
   "detail": ""
  },
  {
@@ -176,7 +176,7 @@
   "lines": 22,
   "characters": 732,
   "verdict": "right",
-  "seconds": 0.157,
+  "seconds": 0.132,
   "detail": ""
  },
  {
@@ -186,7 +186,7 @@
   "lines": 19,
   "characters": 852,
   "verdict": "right",
-  "seconds": 0.531,
+  "seconds": 0.472,
   "detail": ""
  },
  {
@@ -196,7 +196,7 @@
   "lines": 16,
   "characters": 641,
   "verdict": "right",
-  "seconds": 0.4,
+  "seconds": 0.333,
   "detail": ""
  },
  {
@@ -206,7 +206,7 @@
   "lines": 12,
   "characters": 318,
   "verdict": "right",
-  "seconds": 0.088,
+  "seconds": 0.083,
   "detail": ""
  },
  {
@@ -216,7 +216,7 @@
   "lines": 34,
   "characters": 1066,
   "verdict": "right",
-  "seconds": 0.052,
+  "seconds": 0.047,
   "detail": ""
  },
  {
@@ -226,7 +226,7 @@
   "lines": 11,
   "characters": 493,
   "verdict": "right",
-  "seconds": 0.248,
+  "seconds": 0.238,
   "detail": ""
  },
  {
@@ -236,7 +236,7 @@
   "lines": 12,
   "characters": 568,
   "verdict": "right",
-  "seconds": 0.04,
+  "seconds": 0.03,
   "detail": ""
  },
  {
@@ -246,7 +246,7 @@
   "lines": 3,
   "characters": 189,
   "verdict": "right",
-  "seconds": 1.764,
+  "seconds": 1.297,
   "detail": ""
  },
  {
@@ -256,7 +256,7 @@
   "lines": 2,
   "characters": 193,
   "verdict": "right",
-  "seconds": 0.698,
+  "seconds": 0.312,
   "detail": ""
  },
  {
@@ -266,7 +266,7 @@
   "lines": 4,
   "characters": 188,
   "verdict": "right",
-  "seconds": 0.198,
+  "seconds": 0.11,
   "detail": ""
  },
  {
@@ -276,7 +276,7 @@
   "lines": 8,
   "characters": 277,
   "verdict": "right",
-  "seconds": 0.867,
+  "seconds": 0.728,
   "detail": ""
  },
  {
@@ -285,8 +285,9 @@
   "task": "bus_trip",
   "lines": 6,
   "characters": 226,
-  "verdict": "refused",
-  "detail": "line 5: cost is read where it may not be final yet\n  hint: fill the table in order, each entry from earlier ones: for i in range(n): for j in range(i): t[i] = max(t[i], t[j] + 1)"
+  "verdict": "right",
+  "seconds": 0.263,
+  "detail": ""
  },
  {
   "model": "small",
@@ -295,7 +296,7 @@
   "lines": 3,
   "characters": 174,
   "verdict": "right",
-  "seconds": 0.056,
+  "seconds": 0.058,
   "detail": ""
  },
  {
@@ -305,7 +306,7 @@
   "lines": 3,
   "characters": 200,
   "verdict": "right",
-  "seconds": 2.22,
+  "seconds": 2.216,
   "detail": ""
  },
  {
@@ -315,7 +316,7 @@
   "lines": 2,
   "characters": 132,
   "verdict": "right",
-  "seconds": 0.234,
+  "seconds": 0.153,
   "detail": ""
  },
  {
@@ -325,7 +326,7 @@
   "lines": 3,
   "characters": 156,
   "verdict": "right",
-  "seconds": 0.365,
+  "seconds": 0.258,
   "detail": ""
  },
  {
@@ -335,7 +336,7 @@
   "lines": 3,
   "characters": 162,
   "verdict": "right",
-  "seconds": 1.218,
+  "seconds": 0.689,
   "detail": ""
  },
  {
@@ -345,7 +346,7 @@
   "lines": 3,
   "characters": 151,
   "verdict": "right",
-  "seconds": 0.341,
+  "seconds": 0.094,
   "detail": ""
  },
  {
@@ -355,7 +356,7 @@
   "lines": 3,
   "characters": 175,
   "verdict": "right",
-  "seconds": 0.443,
+  "seconds": 0.33,
   "detail": ""
  },
  {
@@ -365,7 +366,7 @@
   "lines": 3,
   "characters": 192,
   "verdict": "right",
-  "seconds": 0.952,
+  "seconds": 0.753,
   "detail": ""
  },
  {
@@ -375,7 +376,7 @@
   "lines": 3,
   "characters": 128,
   "verdict": "right",
-  "seconds": 0.505,
+  "seconds": 0.419,
   "detail": ""
  },
  {
@@ -385,7 +386,7 @@
   "lines": 2,
   "characters": 165,
   "verdict": "right",
-  "seconds": 0.757,
+  "seconds": 0.525,
   "detail": ""
  },
  {
@@ -395,7 +396,7 @@
   "lines": 2,
   "characters": 133,
   "verdict": "right",
-  "seconds": 0.563,
+  "seconds": 0.382,
   "detail": ""
  },
  {
@@ -405,7 +406,7 @@
   "lines": 3,
   "characters": 138,
   "verdict": "right",
-  "seconds": 0.165,
+  "seconds": 0.139,
   "detail": ""
  },
  {
@@ -415,7 +416,7 @@
   "lines": 3,
   "characters": 187,
   "verdict": "right",
-  "seconds": 0.643,
+  "seconds": 0.344,
   "detail": ""
  },
  {
@@ -425,7 +426,7 @@
   "lines": 9,
   "characters": 308,
   "verdict": "right",
-  "seconds": 1.015,
+  "seconds": 0.749,
   "detail": ""
  },
  {
@@ -435,7 +436,7 @@
   "lines": 2,
   "characters": 144,
   "verdict": "right",
-  "seconds": 0.359,
+  "seconds": 0.251,
   "detail": ""
  },
  {
@@ -445,7 +446,7 @@
   "lines": 2,
   "characters": 87,
   "verdict": "right",
-  "seconds": 0.794,
+  "seconds": 0.154,
   "detail": ""
  },
  {
@@ -454,8 +455,9 @@
   "task": "cut_costs",
   "lines": 6,
   "characters": 200,
-  "verdict": "refused",
-  "detail": "line 5: dp is read where it may not be final yet\n  hint: fill the table in order, each entry from earlier ones: for i in range(n): for j in range(i): t[i] = max(t[i], t[j] + 1)"
+  "verdict": "right",
+  "seconds": 0.248,
+  "detail": ""
  },
  {
   "model": "small",
@@ -464,7 +466,7 @@
   "lines": 2,
   "characters": 167,
   "verdict": "right",
-  "seconds": 1.091,
+  "seconds": 0.566,
   "detail": ""
  },
  {
@@ -473,8 +475,9 @@
   "task": "two_windows",
   "lines": 3,
   "characters": 176,
-  "verdict": "refused",
-  "detail": "line 2: range of a float"
+  "verdict": "right",
+  "seconds": 0.053,
+  "detail": ""
  },
  {
   "model": "medium",
@@ -483,7 +486,7 @@
   "lines": 13,
   "characters": 537,
   "verdict": "right",
-  "seconds": 0.651,
+  "seconds": 0.578,
   "detail": ""
  },
  {
@@ -493,7 +496,7 @@
   "lines": 26,
   "characters": 1044,
   "verdict": "right",
-  "seconds": 0.216,
+  "seconds": 0.204,
   "detail": ""
  },
  {
@@ -503,7 +506,7 @@
   "lines": 28,
   "characters": 854,
   "verdict": "right",
-  "seconds": 0.073,
+  "seconds": 0.091,
   "detail": ""
  },
  {
@@ -513,7 +516,7 @@
   "lines": 10,
   "characters": 375,
   "verdict": "right",
-  "seconds": 0.064,
+  "seconds": 0.058,
   "detail": ""
  },
  {
@@ -523,7 +526,7 @@
   "lines": 23,
   "characters": 870,
   "verdict": "right",
-  "seconds": 0.06,
+  "seconds": 0.055,
   "detail": ""
  },
  {
@@ -533,7 +536,7 @@
   "lines": 9,
   "characters": 323,
   "verdict": "right",
-  "seconds": 0.029,
+  "seconds": 0.02,
   "detail": ""
  },
  {
@@ -543,7 +546,7 @@
   "lines": 27,
   "characters": 1021,
   "verdict": "right",
-  "seconds": 0.242,
+  "seconds": 0.187,
   "detail": ""
  },
  {
@@ -553,7 +556,7 @@
   "lines": 12,
   "characters": 374,
   "verdict": "right",
-  "seconds": 0.075,
+  "seconds": 0.062,
   "detail": ""
  },
  {
@@ -563,7 +566,7 @@
   "lines": 20,
   "characters": 809,
   "verdict": "right",
-  "seconds": 0.214,
+  "seconds": 0.181,
   "detail": ""
  },
  {
@@ -573,7 +576,7 @@
   "lines": 14,
   "characters": 537,
   "verdict": "right",
-  "seconds": 0.136,
+  "seconds": 0.142,
   "detail": ""
  },
  {
@@ -583,7 +586,7 @@
   "lines": 31,
   "characters": 964,
   "verdict": "right",
-  "seconds": 0.089,
+  "seconds": 0.074,
   "detail": ""
  },
  {
@@ -593,7 +596,7 @@
   "lines": 16,
   "characters": 537,
   "verdict": "right",
-  "seconds": 0.049,
+  "seconds": 0.035,
   "detail": ""
  },
  {
@@ -603,7 +606,7 @@
   "lines": 13,
   "characters": 551,
   "verdict": "right",
-  "seconds": 0.159,
+  "seconds": 0.148,
   "detail": ""
  },
  {
@@ -613,7 +616,7 @@
   "lines": 18,
   "characters": 634,
   "verdict": "right",
-  "seconds": 0.196,
+  "seconds": 0.153,
   "detail": ""
  },
  {
@@ -623,7 +626,7 @@
   "lines": 83,
   "characters": 3526,
   "verdict": "right",
-  "seconds": 0.78,
+  "seconds": 0.564,
   "detail": ""
  },
  {
@@ -633,7 +636,7 @@
   "lines": 10,
   "characters": 315,
   "verdict": "right",
-  "seconds": 0.089,
+  "seconds": 0.06,
   "detail": ""
  },
  {
@@ -643,7 +646,7 @@
   "lines": 7,
   "characters": 281,
   "verdict": "right",
-  "seconds": 0.057,
+  "seconds": 0.081,
   "detail": ""
  },
  {
@@ -653,7 +656,7 @@
   "lines": 16,
   "characters": 551,
   "verdict": "right",
-  "seconds": 0.177,
+  "seconds": 0.129,
   "detail": ""
  },
  {
@@ -663,7 +666,7 @@
   "lines": 17,
   "characters": 696,
   "verdict": "right",
-  "seconds": 0.59,
+  "seconds": 0.517,
   "detail": ""
  },
  {
@@ -673,7 +676,7 @@
   "lines": 20,
   "characters": 672,
   "verdict": "right",
-  "seconds": 0.241,
+  "seconds": 0.198,
   "detail": ""
  },
  {
@@ -683,7 +686,7 @@
   "lines": 8,
   "characters": 261,
   "verdict": "right",
-  "seconds": 0.086,
+  "seconds": 0.084,
   "detail": ""
  },
  {
@@ -693,7 +696,7 @@
   "lines": 28,
   "characters": 976,
   "verdict": "right",
-  "seconds": 0.042,
+  "seconds": 0.037,
   "detail": ""
  },
  {
@@ -703,7 +706,7 @@
   "lines": 10,
   "characters": 467,
   "verdict": "right",
-  "seconds": 0.304,
+  "seconds": 0.259,
   "detail": ""
  },
  {
@@ -713,7 +716,7 @@
   "lines": 16,
   "characters": 480,
   "verdict": "right",
-  "seconds": 0.035,
+  "seconds": 0.022,
   "detail": ""
  },
  {
@@ -723,7 +726,7 @@
   "lines": 3,
   "characters": 190,
   "verdict": "right",
-  "seconds": 1.827,
+  "seconds": 1.249,
   "detail": ""
  },
  {
@@ -733,7 +736,7 @@
   "lines": 2,
   "characters": 194,
   "verdict": "right",
-  "seconds": 0.542,
+  "seconds": 0.291,
   "detail": ""
  },
  {
@@ -743,7 +746,7 @@
   "lines": 3,
   "characters": 181,
   "verdict": "right",
-  "seconds": 0.15,
+  "seconds": 0.108,
   "detail": ""
  },
  {
@@ -753,7 +756,7 @@
   "lines": 8,
   "characters": 278,
   "verdict": "right",
-  "seconds": 1.108,
+  "seconds": 0.662,
   "detail": ""
  },
  {
@@ -762,8 +765,9 @@
   "task": "bus_trip",
   "lines": 8,
   "characters": 270,
-  "verdict": "refused",
-  "detail": "line 4: this assignment"
+  "verdict": "right",
+  "seconds": 0.256,
+  "detail": ""
  },
  {
   "model": "medium",
@@ -772,7 +776,7 @@
   "lines": 4,
   "characters": 191,
   "verdict": "right",
-  "seconds": 0.07,
+  "seconds": 0.047,
   "detail": ""
  },
  {
@@ -782,7 +786,7 @@
   "lines": 3,
   "characters": 201,
   "verdict": "right",
-  "seconds": 2.46,
+  "seconds": 4.333,
   "detail": ""
  },
  {
@@ -792,7 +796,7 @@
   "lines": 2,
   "characters": 133,
   "verdict": "right",
-  "seconds": 0.258,
+  "seconds": 0.168,
   "detail": ""
  },
  {
@@ -802,7 +806,7 @@
   "lines": 5,
   "characters": 250,
   "verdict": "right",
-  "seconds": 0.381,
+  "seconds": 0.282,
   "detail": ""
  },
  {
@@ -812,7 +816,7 @@
   "lines": 3,
   "characters": 163,
   "verdict": "right",
-  "seconds": 0.977,
+  "seconds": 0.722,
   "detail": ""
  },
  {
@@ -822,7 +826,7 @@
   "lines": 4,
   "characters": 203,
   "verdict": "right",
-  "seconds": 0.3,
+  "seconds": 0.138,
   "detail": ""
  },
  {
@@ -832,7 +836,7 @@
   "lines": 4,
   "characters": 223,
   "verdict": "right",
-  "seconds": 0.472,
+  "seconds": 0.373,
   "detail": ""
  },
  {
@@ -842,7 +846,7 @@
   "lines": 3,
   "characters": 193,
   "verdict": "right",
-  "seconds": 1.009,
+  "seconds": 1.049,
   "detail": ""
  },
  {
@@ -852,7 +856,7 @@
   "lines": 3,
   "characters": 129,
   "verdict": "right",
-  "seconds": 0.506,
+  "seconds": 0.408,
   "detail": ""
  },
  {
@@ -862,7 +866,7 @@
   "lines": 2,
   "characters": 162,
   "verdict": "right",
-  "seconds": 0.725,
+  "seconds": 0.478,
   "detail": ""
  },
  {
@@ -872,7 +876,7 @@
   "lines": 2,
   "characters": 134,
   "verdict": "right",
-  "seconds": 0.658,
+  "seconds": 0.34,
   "detail": ""
  },
  {
@@ -882,7 +886,7 @@
   "lines": 3,
   "characters": 139,
   "verdict": "right",
-  "seconds": 0.196,
+  "seconds": 0.136,
   "detail": ""
  },
  {
@@ -892,7 +896,7 @@
   "lines": 3,
   "characters": 188,
   "verdict": "right",
-  "seconds": 0.544,
+  "seconds": 0.329,
   "detail": ""
  },
  {
@@ -902,7 +906,7 @@
   "lines": 8,
   "characters": 301,
   "verdict": "right",
-  "seconds": 1.007,
+  "seconds": 0.792,
   "detail": ""
  },
  {
@@ -912,7 +916,7 @@
   "lines": 2,
   "characters": 145,
   "verdict": "right",
-  "seconds": 0.314,
+  "seconds": 0.287,
   "detail": ""
  },
  {
@@ -922,7 +926,7 @@
   "lines": 4,
   "characters": 178,
   "verdict": "right",
-  "seconds": 0.297,
+  "seconds": 0.118,
   "detail": ""
  },
  {
@@ -931,8 +935,9 @@
   "task": "cut_costs",
   "lines": 9,
   "characters": 297,
-  "verdict": "refused",
-  "detail": "line 5: this assignment"
+  "verdict": "right",
+  "seconds": 0.271,
+  "detail": ""
  },
  {
   "model": "medium",
@@ -941,7 +946,7 @@
   "lines": 2,
   "characters": 174,
   "verdict": "right",
-  "seconds": 1.219,
+  "seconds": 0.514,
   "detail": ""
  },
  {
@@ -951,247 +956,7 @@
   "lines": 4,
   "characters": 184,
   "verdict": "right",
-  "seconds": 0.12,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "overlaps",
-  "lines": 3,
-  "characters": 190,
-  "verdict": "right",
-  "seconds": 2.263,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "bigger_before",
-  "lines": 2,
-  "characters": 196,
-  "verdict": "right",
-  "seconds": 0.617,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "songs",
-  "lines": 3,
-  "characters": 181,
-  "verdict": "right",
-  "seconds": 0.211,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "steady_climb",
-  "lines": 8,
-  "characters": 278,
-  "verdict": "right",
-  "seconds": 0.965,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "bus_trip",
-  "lines": 4,
-  "characters": 215,
-  "verdict": "right",
-  "seconds": 0.81,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "hold",
-  "lines": 4,
-  "characters": 191,
-  "verdict": "right",
-  "seconds": 0.075,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "near_twins",
-  "lines": 3,
-  "characters": 194,
-  "verdict": "right",
-  "seconds": 2.636,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "cooler_by",
-  "lines": 2,
-  "characters": 151,
-  "verdict": "right",
-  "seconds": 0.263,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "peaks",
-  "lines": 5,
-  "characters": 250,
-  "verdict": "right",
-  "seconds": 0.377,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "weighted_distance",
-  "lines": 3,
-  "characters": 163,
-  "verdict": "right",
-  "seconds": 0.877,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "runs_with_sum",
-  "lines": 3,
-  "characters": 152,
-  "verdict": "right",
-  "seconds": 0.274,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "longest_within",
-  "lines": 3,
-  "characters": 176,
-  "verdict": "right",
-  "seconds": 0.351,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "bargains",
-  "lines": 3,
-  "characters": 193,
-  "verdict": "right",
-  "seconds": 0.938,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "doubled",
-  "lines": 3,
-  "characters": 129,
-  "verdict": "right",
-  "seconds": 0.637,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "echo",
-  "lines": 2,
-  "characters": 162,
-  "verdict": "right",
-  "seconds": 0.827,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "last_bigger",
-  "lines": 2,
-  "characters": 134,
-  "verdict": "right",
-  "seconds": 0.622,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "loudest",
-  "lines": 3,
-  "characters": 139,
-  "verdict": "right",
-  "seconds": 0.214,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "mixed_pairs",
-  "lines": 3,
-  "characters": 188,
-  "verdict": "right",
-  "seconds": 0.484,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "job_chain",
-  "lines": 8,
-  "characters": 303,
-  "verdict": "right",
-  "seconds": 0.864,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "cheaper_total",
-  "lines": 2,
-  "characters": 145,
-  "verdict": "right",
-  "seconds": 0.317,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "repeated",
-  "lines": 3,
-  "characters": 160,
-  "verdict": "right",
-  "seconds": 0.316,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "cut_costs",
-  "lines": 4,
-  "characters": 187,
-  "verdict": "right",
-  "seconds": 0.862,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "in_range",
-  "lines": 2,
-  "characters": 174,
-  "verdict": "right",
-  "seconds": 0.632,
-  "detail": ""
- },
- {
-  "model": "large",
-  "arm": "naiv",
-  "task": "two_windows",
-  "lines": 4,
-  "characters": 206,
-  "verdict": "right",
-  "seconds": 0.129,
+  "seconds": 0.078,
   "detail": ""
  },
  {
@@ -1201,7 +966,7 @@
   "lines": 28,
   "characters": 939,
   "verdict": "right",
-  "seconds": 0.465,
+  "seconds": 0.56,
   "detail": ""
  },
  {
@@ -1211,7 +976,7 @@
   "lines": 51,
   "characters": 1582,
   "verdict": "right",
-  "seconds": 0.184,
+  "seconds": 0.174,
   "detail": ""
  },
  {
@@ -1221,7 +986,7 @@
   "lines": 62,
   "characters": 1833,
   "verdict": "right",
-  "seconds": 0.025,
+  "seconds": 0.023,
   "detail": ""
  },
  {
@@ -1231,7 +996,7 @@
   "lines": 25,
   "characters": 920,
   "verdict": "right",
-  "seconds": 0.028,
+  "seconds": 0.036,
   "detail": ""
  },
  {
@@ -1241,7 +1006,7 @@
   "lines": 25,
   "characters": 824,
   "verdict": "right",
-  "seconds": 0.066,
+  "seconds": 0.056,
   "detail": ""
  },
  {
@@ -1251,7 +1016,7 @@
   "lines": 14,
   "characters": 407,
   "verdict": "right",
-  "seconds": 0.022,
+  "seconds": 0.019,
   "detail": ""
  },
  {
@@ -1261,7 +1026,7 @@
   "lines": 39,
   "characters": 1493,
   "verdict": "right",
-  "seconds": 0.222,
+  "seconds": 0.178,
   "detail": ""
  },
  {
@@ -1271,7 +1036,7 @@
   "lines": 13,
   "characters": 414,
   "verdict": "right",
-  "seconds": 0.062,
+  "seconds": 0.059,
   "detail": ""
  },
  {
@@ -1281,7 +1046,7 @@
   "lines": 23,
   "characters": 823,
   "verdict": "right",
-  "seconds": 0.15,
+  "seconds": 0.145,
   "detail": ""
  },
  {
@@ -1291,7 +1056,7 @@
   "lines": 15,
   "characters": 602,
   "verdict": "right",
-  "seconds": 0.118,
+  "seconds": 0.119,
   "detail": ""
  },
  {
@@ -1301,7 +1066,7 @@
   "lines": 33,
   "characters": 998,
   "verdict": "right",
-  "seconds": 0.069,
+  "seconds": 0.056,
   "detail": ""
  },
  {
@@ -1311,7 +1076,7 @@
   "lines": 19,
   "characters": 633,
   "verdict": "right",
-  "seconds": 0.039,
+  "seconds": 0.038,
   "detail": ""
  },
  {
@@ -1321,7 +1086,7 @@
   "lines": 18,
   "characters": 692,
   "verdict": "right",
-  "seconds": 0.124,
+  "seconds": 0.126,
   "detail": ""
  },
  {
@@ -1331,7 +1096,7 @@
   "lines": 39,
   "characters": 1221,
   "verdict": "right",
-  "seconds": 0.174,
+  "seconds": 0.134,
   "detail": ""
  },
  {
@@ -1341,7 +1106,7 @@
   "lines": 183,
   "characters": 5961,
   "verdict": "right",
-  "seconds": 0.237,
+  "seconds": 0.208,
   "detail": ""
  },
  {
@@ -1351,7 +1116,7 @@
   "lines": 10,
   "characters": 294,
   "verdict": "right",
-  "seconds": 0.061,
+  "seconds": 0.057,
   "detail": ""
  },
  {
@@ -1361,7 +1126,7 @@
   "lines": 12,
   "characters": 448,
   "verdict": "right",
-  "seconds": 0.062,
+  "seconds": 0.054,
   "detail": ""
  },
  {
@@ -1371,7 +1136,7 @@
   "lines": 23,
   "characters": 782,
   "verdict": "right",
-  "seconds": 0.184,
+  "seconds": 0.129,
   "detail": ""
  },
  {
@@ -1381,7 +1146,7 @@
   "lines": 34,
   "characters": 1240,
   "verdict": "right",
-  "seconds": 0.551,
+  "seconds": 0.478,
   "detail": ""
  },
  {
@@ -1391,7 +1156,7 @@
   "lines": 23,
   "characters": 865,
   "verdict": "right",
-  "seconds": 0.247,
+  "seconds": 0.194,
   "detail": ""
  },
  {
@@ -1401,7 +1166,7 @@
   "lines": 14,
   "characters": 339,
   "verdict": "right",
-  "seconds": 0.089,
+  "seconds": 0.09,
   "detail": ""
  },
  {
@@ -1411,7 +1176,7 @@
   "lines": 32,
   "characters": 979,
   "verdict": "right",
-  "seconds": 0.055,
+  "seconds": 0.038,
   "detail": ""
  },
  {
@@ -1421,7 +1186,7 @@
   "lines": 30,
   "characters": 1033,
   "verdict": "right",
-  "seconds": 0.217,
+  "seconds": 0.204,
   "detail": ""
  },
  {
@@ -1431,7 +1196,247 @@
   "lines": 16,
   "characters": 576,
   "verdict": "right",
-  "seconds": 0.031,
+  "seconds": 0.021,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "overlaps",
+  "lines": 3,
+  "characters": 190,
+  "verdict": "right",
+  "seconds": 1.82,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "bigger_before",
+  "lines": 2,
+  "characters": 196,
+  "verdict": "right",
+  "seconds": 0.324,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "songs",
+  "lines": 3,
+  "characters": 181,
+  "verdict": "right",
+  "seconds": 0.11,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "steady_climb",
+  "lines": 8,
+  "characters": 278,
+  "verdict": "right",
+  "seconds": 0.809,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "bus_trip",
+  "lines": 4,
+  "characters": 215,
+  "verdict": "right",
+  "seconds": 0.258,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "hold",
+  "lines": 4,
+  "characters": 191,
+  "verdict": "right",
+  "seconds": 0.052,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "near_twins",
+  "lines": 3,
+  "characters": 194,
+  "verdict": "right",
+  "seconds": 2.624,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "cooler_by",
+  "lines": 2,
+  "characters": 151,
+  "verdict": "right",
+  "seconds": 0.159,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "peaks",
+  "lines": 5,
+  "characters": 250,
+  "verdict": "right",
+  "seconds": 0.281,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "weighted_distance",
+  "lines": 3,
+  "characters": 163,
+  "verdict": "right",
+  "seconds": 0.699,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "runs_with_sum",
+  "lines": 3,
+  "characters": 152,
+  "verdict": "right",
+  "seconds": 0.108,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "longest_within",
+  "lines": 3,
+  "characters": 176,
+  "verdict": "right",
+  "seconds": 0.325,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "bargains",
+  "lines": 3,
+  "characters": 193,
+  "verdict": "right",
+  "seconds": 0.784,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "doubled",
+  "lines": 3,
+  "characters": 129,
+  "verdict": "right",
+  "seconds": 0.516,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "echo",
+  "lines": 2,
+  "characters": 162,
+  "verdict": "right",
+  "seconds": 0.499,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "last_bigger",
+  "lines": 2,
+  "characters": 134,
+  "verdict": "right",
+  "seconds": 0.327,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "loudest",
+  "lines": 3,
+  "characters": 139,
+  "verdict": "right",
+  "seconds": 0.137,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "mixed_pairs",
+  "lines": 3,
+  "characters": 188,
+  "verdict": "right",
+  "seconds": 0.324,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "job_chain",
+  "lines": 8,
+  "characters": 303,
+  "verdict": "right",
+  "seconds": 0.72,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "cheaper_total",
+  "lines": 2,
+  "characters": 145,
+  "verdict": "right",
+  "seconds": 0.235,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "repeated",
+  "lines": 3,
+  "characters": 160,
+  "verdict": "right",
+  "seconds": 0.102,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "cut_costs",
+  "lines": 4,
+  "characters": 187,
+  "verdict": "right",
+  "seconds": 0.235,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "in_range",
+  "lines": 2,
+  "characters": 174,
+  "verdict": "right",
+  "seconds": 0.565,
+  "detail": ""
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "task": "two_windows",
+  "lines": 4,
+  "characters": 206,
+  "verdict": "right",
+  "seconds": 0.077,
   "detail": ""
  }
 ]

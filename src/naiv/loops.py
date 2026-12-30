@@ -102,7 +102,7 @@ class Loops:
             if isinstance(s, ast.For):
                 for name, found in self.collect(s, scope).items():
                     if name in mine:
-                        scope[name] = self.settle_update(name, found, scope, scope[name])
+                        scope[name] = self.settle_update(name, found, scope, scope[name], False)
                     else:
                         updates.setdefault(name, []).extend(u._replace(binders=(*binders, *u.binders), conditions=(*conditions, *u.conditions)) for u in found)
                 continue
@@ -183,7 +183,7 @@ class Loops:
             up = not up
         return target.id, "max" if up else "min", self.number(self.expr(v, scope), s)
 
-    def settle_update(self, name, found, scope, before):
+    def settle_update(self, name, found, scope, before, outermost=True):
         """The value of a name after a loop."""
         first = found[0]
         kinds = {u.kind for u in found}
@@ -202,7 +202,7 @@ class Loops:
                 out = ("if", ("reduce", "any", u.binders, u.conditions, TRUE, None), value, out)
             if value == TRUE and before[0] == FALSE and len(found) == 1:
                 out = out[1]
-            return self.keep(name, (out, "bool"))
+            return self.keep(name, (out, "bool")) if outermost else (out, "bool")
         out = self.number(before, first.node)
         for u in found:
             e, t = u.value
@@ -214,7 +214,7 @@ class Loops:
                     self.fail(u.node, f"{name} mixes whole numbers and floats", "start it with a number of the same type")
                 best = ("reduce", kind, u.binders, u.conditions, e, start)
                 out = (("f" if t == "float" else "") + kind + "2", start, best), t
-        return self.keep(name, out)
+        return self.keep(name, out) if outermost else out
 
     def settle_list(self, name, found, before, scope):
         old = self.unit.arrays[before[1]]

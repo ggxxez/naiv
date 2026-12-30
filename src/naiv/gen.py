@@ -29,6 +29,8 @@ class Gen:
         self.lines = self.main
         self.count = 0
         self.label = "failed"
+        self.lets = set()  # scalars computed beforehand; one that failed is an error only where the program reads it
+        self.failing = set()  # lists made by the program, whose length may have failed
         self.loops = []  # the C loops around the code being written
         self.prologue = []  # lines that run before the current statement
         self.building, self.building_vars = set(), set()  # the recursive function whose table is being filled
@@ -100,6 +102,8 @@ class Gen:
         if k == "bool":
             return "1" if e[1] else "0"
         if k == "var":
+            if e[1] in self.lets:
+                self.put(f"if (unlikely({e[1]}_bad)) {self.fail(e[1] + '_bad')}")
             return e[1]
         if k in CHECKED:
             a, b = self.ex(e[1], context), self.ex(e[2], context)
@@ -173,6 +177,8 @@ class Gen:
     def element(self, e, context):
         a = self.arrays[e[1]]
         at = None
+        if a.name in self.failing:
+            self.put(f"if (unlikely({a.name}_fail)) {self.fail(a.name + '_fail')}")
         for d, i in enumerate(e[2:]):
             x, n = self.ex(i, context), self.size(a, d)
             if not self.inside(i, a, d, context):
@@ -356,8 +362,13 @@ class Gen:
             if isinstance(step, tuple):
                 name, e, t = step
                 self.types[name] = t
-                self.globals.append(f"static {C_TYPE[t]} {name};")
-                self.put(f"{name} = {self.ex(e)};")
+                self.globals.append(f"static {C_TYPE[t]} {name}; static int {name}_bad;")
+                bad = self.fresh("bad")
+                self.put(f"{name} = 0; {name}_bad = 0;", "{")
+                with self.Into(self, self.lines, bad):
+                    self.put(f"{name} = {self.ex(e)};")
+                self.put("}", f"if (0) {{ {bad}: {name}_bad = error; error = OK; }}")
+                self.lets.add(name)
             elif step.kind == "function":
                 self.table(step)
             else:
@@ -366,7 +377,7 @@ class Gen:
             self.statement()
             if isinstance(r, Array):
                 cells = " * ".join(self.size(r, d) for d in range(len(r.sizes)))
-                self.put(f"for (i64 i = 0; i < {cells}; i++) if ({r.name}_bad && {r.name}_bad[i]) {self.fail(f'{r.name}_bad[i]')}",
+                self.put(f"if ({r.name}_fail) {self.fail(r.name + '_fail')}", f"for (i64 i = 0; i < {cells}; i++) if ({r.name}_bad && {r.name}_bad[i]) {self.fail(f'{r.name}_bad[i]')}",
                          f"out[{k}].p = {r.name}; out[{k}].type = {'if'.index('f' if r.type == FLOAT else 'i')};",
                          *(f"out[{k}].n[{d}] = {self.size(r, d)};" for d in range(len(r.sizes))))
             else:
@@ -382,12 +393,13 @@ class Gen:
 
     def array(self, a):
         """A list: every element is computed. One that fails is only an error if the program reads it."""
-        sizes = []
-        for d, s in enumerate(a.sizes):
-            n = self.ex(s)
-            self.globals.append(f"static i64 {self.size(a, d)};")
-            self.put(f"{self.size(a, d)} = {n};")
-            sizes.append(self.size(a, d))
+        sizes, wrong = [self.size(a, d) for d in range(len(a.sizes))], self.fresh("bad")
+        self.globals.append(f"static i64 {', '.join(sizes)}; static int {a.name}_fail;")
+        self.put(*(f"{n} = 0;" for n in sizes), f"{a.name}_fail = 0;", "{")
+        with self.Into(self, self.lines, wrong):
+            found = [self.ex(s) for s in a.sizes]
+        self.put(*(f"{n} = {x};" for n, x in zip(sizes, found)), "}", f"if (0) {{ {wrong}: {a.name}_fail = error; error = OK; }}")
+        self.failing.add(a.name)
         cells = " * ".join(sizes)
         self.globals.append(f"static {C_TYPE[a.type]} *{a.name}; static uint8_t *{a.name}_bad;")
         self.put(f"if ({' > ' + str(MOST) + ' || '}{sizes[0]} > {MOST}) {self.fail('E_MEMORY')}".replace("( > " + str(MOST) + " || ", "("),
@@ -498,10 +510,14 @@ class Gen:
         a.lows = tuple(lo for lo, _, _ in shape)
         a.sizes = [("sub", ("add", hi, ONE), lo) for lo, hi, _ in shape]
         ctype, n = C_TYPE[a.type], a.name
-        for d, (lo, hi, _) in enumerate(shape):
-            self.globals.append(f"static i64 {n}_low{d}, {self.size(a, d)};")
-            low, high = self.ex(lo), self.ex(hi)
-            self.put(f"{n}_low{d} = {low}; {self.size(a, d)} = {high} - {n}_low{d} + 1; if ({self.size(a, d)} < 0) {self.size(a, d)} = 0;")
+        # Without a size there is no table, and every result is computed when it is asked for.
+        self.globals += [f"static i64 {n}_low{d}, {self.size(a, d)};" for d in range(len(shape))]
+        self.put(*(f"{n}_low{d} = {self.size(a, d)} = 0;" for d in range(len(shape))), "{")
+        wrong = self.fresh("bad")
+        with self.Into(self, self.lines, wrong):
+            ends = [(self.ex(lo), self.ex(hi)) for lo, hi, _ in shape]
+        self.put(*(f"{n}_low{d} = {low}; {self.size(a, d)} = {high} - {n}_low{d} + 1; if ({self.size(a, d)} < 0) {self.size(a, d)} = 0;" for d, (low, high) in enumerate(ends)), "}",
+                 f"if (0) {{ {wrong}: error = OK; }}")
         cells = " * ".join(self.size(a, d) for d in range(len(shape)))
         self.globals.append(f"static {ctype} *{n}; static uint8_t *{n}_state; static Memo {n}_memo = {{.width = {len(a.vars)}}};")
         self.globals.append(f"static int {n}_slow({', '.join(f'i64 {v}' for v in a.vars)}, {ctype} *result);")
