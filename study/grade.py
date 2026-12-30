@@ -131,7 +131,8 @@ def main():
     for m, a in dict.fromkeys((r["model"], r["arm"]) for r in rows):
         mine = [r for r in rows if (r["model"], r["arm"]) == (m, a)]
         times = sorted(r["seconds"] for r in mine if r["verdict"] == "right")
-        print(f"{m:7} {a:5} {dict(collections.Counter(r['verdict'] for r in mine))}  median {times[len(times) // 2] if times else '-'} s, {sum(r['lines'] for r in mine)} lines, {sum(r['characters'] for r in mine):,} characters")
+        size = f"{sum(r['lines'] for r in mine)} lines, {sum(r['characters'] for r in mine):,} characters"
+        print(f"{m:7} {a:5} {dict(collections.Counter(r['verdict'] for r in mine))}  median {times[len(times) // 2] if times else '-'} s, {size}")
         for r in mine:
             if r["verdict"] != "right":
                 print(f"      {r['task']}: {r['verdict']}: {r['detail'][:230]}")

@@ -68,7 +68,7 @@ class Loops:
     def steps(self, body, scope, binders, conditions, updates, outside, mine, loop):
         def note(name, kind, value, node, index=None, extra=()):
             updates.setdefault(name, []).append(Update(kind, binders, (*conditions, *extra), value, index, node))
-        for at, s in enumerate(body):
+        for s in body:
             if isinstance(s, ast.Pass) or isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant):
                 continue
             if isinstance(s, ast.Continue):

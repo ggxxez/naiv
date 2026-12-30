@@ -39,7 +39,10 @@ def variants(tree):
                         yield f"{ast.unparse(n)}: where it starts and ends", changed(lambda m, at=at, by=by: m.args.__setitem__(at, ast.BinOp(m.args[at], ast.Add(), ast.Constant(by))))
             for key in n.keywords:
                 if key.arg == "default" and isinstance(key.value, ast.Constant) and isinstance(key.value.value, int):
-                    yield "nothing to choose from", changed(lambda m: next(x for x in m.keywords if x.arg == "default").value.__setattr__("value", 1 + next(x for x in m.keywords if x.arg == "default").value.value))
+                    def other(m):
+                        given = next(x for x in m.keywords if x.arg == "default")
+                        given.value = ast.Constant(given.value.value + 1)
+                    yield "nothing to choose from", changed(other)
         elif isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Add, ast.Sub)):
             yield f"{ast.unparse(n)}: plus or minus", changed(lambda m: setattr(m, "op", ast.Sub() if isinstance(m.op, ast.Add) else ast.Add()))
         elif isinstance(n, ast.If) or isinstance(n, ast.IfExp):

@@ -102,7 +102,12 @@ class Program:
         steps = list(dict.fromkeys(n["how"] for n in self.notes))
         logs = any(w in s for s in steps for w in ("sorted", "tree", "sweep", "wavelet", "convolution"))
         return {"as_written": growth(self.written, False), "runs_in": growth(self.runs, logs), "faster": self.runs < self.written, "steps": steps,
-                "why_not": sorted(set(self.gen.planner.reasons())) if self.gen.planner and self.runs > 1 else []}
+                "why_not": self.why_not() if self.runs > 1 else []}
+
+    def why_not(self):
+        out = sorted(set(self.gen.planner.reasons())) if self.gen.planner else []
+        tables = [a for a in self.unit.arrays.values() if a.kind == "function" and len(a.vars) > 1]
+        return out + [f"{a.shown} has {len(a.vars)} arguments, and every combination of them is computed" for a in tables]
 
     def __call__(self, values):
         if self.library is None:

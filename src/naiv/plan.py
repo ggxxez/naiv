@@ -586,6 +586,8 @@ class Planner:
                 return 0.2, "lines", piece, window, None
             if steady and not (low and high):
                 return 0.2, "lines", piece, window, steady
+            if not fresh and not (low and high) and self.backwards(window, piece, others, context):
+                return 0.2, "turned", piece, window, "lines"
             raise NoPlan("lines within a moving window")
         if not fresh:
             if two <= 1:
@@ -602,6 +604,8 @@ class Planner:
         floats = kind == "sum" and "float" in map(self.g.type, piece.body[1])
         if steady and len(piece.keys) <= 1 and not (piece.keys and low and high) and not (floats and (piece.keys or low and high)):
             return 0.12 if piece.keys or low and high or piece.groups else 0.05, "arrive", piece, window, steady
+        if not fresh and len(piece.keys) == 1 and not (low and high) and not floats and self.backwards(window, piece, others, context):
+            return 0.12, "turned", piece, window, "arrive"
         if fresh:
             raise NoPlan("it needs results that are still being computed, in an order that gives no shortcut")
         raise NoPlan("it has more than two ranges to satisfy at once" if two > 2 else "min or max over two ranges at once")
@@ -620,6 +624,53 @@ class Planner:
                         continue
                     return l.var
         return None
+
+    @staticmethod
+    def asking(piece, window):
+        """The variables that the outer side of a question mentions."""
+        said = [*piece.guards, *(o for _, o in piece.groups), *(x for k in piece.keys.values() for x in k), *piece.body[2], *window]
+        return frozenset().union(*(free(x) for x in said if x is not None))
+
+    def backwards(self, window, piece, others, context):
+        """Could the outer loop be run from its other end first, just to answer this? It must be the only outer loop there is."""
+        asks = self.asking(piece, window)
+        if len(asks & others) != 1:
+            return False
+        (w, lo, hi), = [c for c in context if c[0] in asks & others]
+        if (free(lo) | free(hi)) & {c[0] for c in context} or w in self.g.building_vars:
+            return False
+        end = window[0] if window[0] is not None else window[1]
+        self.ahead = [Loop(w, lo, hi, window[0] is None, None)]
+        return end is not None and self.steady(*window, False) is not None
+
+    def ask_turned(self, kind, v, q, context, total):
+        """j > i while i goes up: answer all questions beforehand, with i going down."""
+        g = self.g
+        _, _, piece, window, how = q
+        asks = self.asking(piece, window)
+        (w, lo, hi), = [c for c in context if c[0] in asks]
+        whole = piece.filters, piece.guards, piece.groups, tuple(piece.keys.items()), piece.body, piece.low, piece.high, window, lo, hi
+        made = ("turned", how, kind, tidy_names(tidy_names(whole, v), w, "**"))
+        if made not in self.made:
+            y = self.made[made] = g.fresh("turned")
+            t = "f64" if total.type == "float" else "i64"
+            lines, bad, skip = [], g.fresh("bad"), g.fresh("skip")
+            loops, g.loops = g.loops, []
+            with g.Into(g, lines, bad):
+                low, high = g.ex(lo), g.ex(hi)
+                g.put(f"{y}_low = {low}; {y}_n = {high} > {low} ? {high} - {low} : 0; {y} = get({y}_n * 8); {y}_has = zeroed({y}_n);")
+                g.open(w, lo, hi, low, high, up=window[0] is None)
+                part = g.accumulator(reduction(kind, (), (), ONE if t == "i64" else ("float", 0.0)))
+                with g.Into(g, g.lines, skip):
+                    getattr(self, "ask_" + how)(kind, v, (0, how, piece, window, w), ((w, lo, hi),), part)
+                g.put(f"if ({part.name}_any) {{ {y}[{w} - {y}_low] = {part.name}; {y}_has[{w} - {y}_low] = 1; }}", "continue;", f"{skip}: error = OK; {y}_has[{w} - {y}_low] = 2;")
+                g.close()
+            g.loops = loops
+            g.prologue.append([f"{t} *{y} = NULL; uint8_t *{y}_has = NULL; i64 {y}_low = 0, {y}_n = 0; int {y}_bad = 0;", "{", *lines, "}", f"if (0) {{ {bad}: {y}_bad = 1; error = OK; }}"])
+        y = self.made[made]
+        g.put(f"if ({y}_bad || (u64)({w} - {y}_low) >= (u64){y}_n || {y}_has[{w} - {y}_low] == 2) goto {g.label};", f"if ({y}_has[{w} - {y}_low]) {{")
+        g.add(total, f"{y}[{w} - {y}_low]")
+        g.put("}")
 
     # --- running a plan -----------------------------------------------------------------------------------------------
 
@@ -667,6 +718,8 @@ class Planner:
             return "convolution by number-theoretic transform"
         if method == "point":
             return "one item, looked up directly"
+        if method == "turned":
+            return self.describe((0, q[4], piece, window, True), kind) + ", from the far end"
         if method == "lines":
             return "lines in a Li Chao tree" + (", added as the loop advances" if q[4] else "")
         if method == "rest":
@@ -1163,11 +1216,11 @@ class Planner:
         g.put(close)
 
 
-def tidy_names(made, v):
+def tidy_names(made, v, name="*"):
     """A key for reuse in which the inner variable has a fixed name."""
     def turn(x):
         if isinstance(x, tuple):
-            return ("var", "*") if x == ("var", v) else tuple(map(turn, x))
+            return ("var", name) if x == ("var", v) else tuple(map(turn, x))
         return x
     return turn(made)
 
