@@ -262,6 +262,13 @@ class Loops:
         mine = {v: ("var", k)}
 
         def turn(e, ranges):
+            if e[0] == "reduce":
+                _, kind, binders, conditions, value, default = e
+                inner, loops = dict(ranges), []
+                for x, a, b in binders:
+                    loops.append((x, turn(a, inner), turn(b, inner)))
+                    inner[x] = (a, b)
+                return "reduce", kind, tuple(loops), tuple(turn(c, inner) for c in conditions), turn(value, inner), default and turn(default, ranges)
             if e[0] == "busy_get":
                 gap = bound(tidy(("sub", e[2], ("var", v))), ranges, True)
                 if gap is None or constant(poly(gap)) is None or constant(poly(gap)) >= 0:

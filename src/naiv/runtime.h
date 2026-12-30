@@ -113,26 +113,42 @@ typedef struct {
   i64 n, cap, groups;
   int width, bad, dense, keyed;
   Memo ids;                    /* group key -> group number */
-  i64 *group, *raw;            /* group and key of each point, as added */
+  i64 *direct, first, span;    /* the same for single keys that lie close together */
+  i64 *names, *group, *raw;    /* group key, group number and key of each point, as added */
   i64 *start, *key, *order;    /* sorted: where each group starts, the keys, and which point is where */
 } Index;
 
 static Index *index_new(int width, int keyed, i64 cap) {
   Index *x = zeroed(sizeof *x);
   x->width = width; x->keyed = keyed; x->cap = cap; x->ids.width = width ? width : 1; x->ids.brief = 1;
-  if (width) x->group = get(cap * 8);
+  if (width) { x->names = get(cap * width * 8); x->group = get(cap * 8); }
   if (keyed) x->raw = get(cap * 8);
   return x;
 }
-static i64 index_group(Index *x, const i64 *g) {
-  i64 *seen = memo_find(&x->ids, g);
-  if (seen) return *seen;
-  memo_add(&x->ids, g, x->groups);
-  return x->groups++;
+static void index_number(Index *x) {
+  i64 n = x->n, low = I64_MAX, high = I64_MIN;
+  if (x->width == 1 && n) {
+    for (i64 i = 0; i < n; i++) { if (x->names[i] < low) low = x->names[i]; if (x->names[i] > high) high = x->names[i]; }
+    if ((u64)high - (u64)low < (u64)n * 4 + 1024) {
+      x->first = low; x->span = high - low + 1; x->direct = get(x->span * 8); memset(x->direct, 255, x->span * 8);
+      for (i64 i = 0; i < n; i++) { i64 *id = x->direct + (x->names[i] - low); if (*id < 0) *id = x->groups++; x->group[i] = *id; }
+      return;
+    }
+  }
+  for (i64 i = 0; i < n; i++) {
+    const i64 *k = x->names + i * x->width; i64 *seen = memo_find(&x->ids, k);
+    if (seen) x->group[i] = *seen; else { memo_add(&x->ids, k, x->groups); x->group[i] = x->groups++; }
+  }
+}
+/* The number of the group with this key, or -1. */
+static i64 index_group(const Index *x, const i64 *k) {
+  if (x->direct) { u64 at = (u64)k[0] - (u64)x->first; return at < (u64)x->span ? x->direct[at] : -1; }
+  i64 *seen = memo_find((Memo *)&x->ids, k);
+  return seen ? *seen : -1;
 }
 static void index_finish(Index *x) {
   i64 n = x->n;
-  if (!x->width) x->groups = 1;
+  if (x->width) index_number(x); else x->groups = 1;
   x->start = zeroed((x->groups + 2) * 8);
   x->order = get(n * 8);
   if (x->keyed) {
@@ -162,9 +178,9 @@ static i64 first_at_least(const i64 *key, i64 l, i64 r, i64 x) {
 static void index_range(Index *x, const i64 *g, i64 low, i64 high, i64 *l, i64 *r) {
   i64 s = 0, e = x->n;
   if (x->width) {
-    i64 *id = memo_find(&x->ids, g);
-    if (!id) { *l = *r = 0; return; }
-    s = x->start[*id]; e = x->start[*id + 1];
+    i64 id = index_group(x, g);
+    if (id < 0) { *l = *r = 0; return; }
+    s = x->start[id]; e = x->start[id + 1];
   }
   if (x->keyed) {
     if (x->dense) {

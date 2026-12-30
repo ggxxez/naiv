@@ -3,7 +3,7 @@
     python tests/fuzz.py [seconds] [seed]
 
 Programs are made of the pieces naiv takes apart: ranges that depend on outer variables, equalities, inequalities, windows, abs, min,
-max, products, recursive functions in both directions. Whenever Python has an answer, naiv must have the same one.
+max, products, recursive functions in both directions, and for loops that count, compare, collect and fill tables. Whenever Python has an answer, naiv must have the same one.
 """
 import ast
 import collections
@@ -83,7 +83,58 @@ class Maker:
             return f"{kind}(({body}{text}), default={self.pick('0', '-1', '7')})"
         return f"{kind}({body}{text})"
 
+    def statements(self):
+        """A program made of for loops that count, compare, collect and fill tables."""
+        tab, out, r = "    ", [], self.r
+        shape = self.pick("pairs", "pairs", "each", "table", "histogram", "find", "triple", "steps")
+        i, j = self.ranges("i", []), self.ranges("j", ["i"])
+        test, more = self.condition("j", ["i"]), self.condition("j", ["i"])
+        guard = self.pick("", f"if {self.condition('i', [])}:", f"if {self.condition('i', [])}: continue")
+        if shape == "pairs":
+            start = self.pick("0", "0", "a[0] if n else 0", "k")
+            step = self.pick(f"x += {self.value('j', ['i'])}", f"x -= {self.value('j', ['i'])}", f"x = max(x, {self.value('j', ['i'])})", f"x = min({self.value('j', ['i'])}, x)",
+                             f"v = {self.value('j', ['i'])}\n@if v > x:\n@    x = v", "x = x + 1")
+            out = [f"x = {start}", f"for i in {i}:"]
+            deep = 2
+            if guard:
+                out.append(tab + guard)
+                deep += guard.endswith(":")
+            pad = tab * (deep - 1)
+            out += [f"{pad}for j in {j}:", f"{pad}    if {test}:"]
+            if r.random() < 0.3:
+                out += [f"{pad}        continue", f"{pad}    if {more}:"]
+            out += [f"{pad}        " + step.replace("@", f"{pad}        ".replace("    ", "    ")), "return x"]
+            out = [line for o in out for line in o.split("\n")]
+        elif shape == "each":
+            out = ["out = []", f"for i in {self.pick('range(n)', 'range(n-1, -1, -1)', 'range(1, n)')}:", "    c = 0", f"    for j in {j}:", f"        if {test}:", f"            c {self.pick('+= 1', '+= a[j]', '= max(c, b[j])')}",
+                   f"    out.append({self.pick('c', 'c + a[i]', 'c - i')})", self.pick("return out", "return sum(out)", "return max(out, default=0)")]
+        elif shape == "table":
+            j = self.pick("range(i)", "range(i)", "range(max(0, i-k), i)", "range(i-1, -1, -1)")
+            step = self.pick("t[i] = max(t[i], t[j] + 1)", "t[i] = max(t[i], t[j] + b[j])", "t[i] = min(t[i], t[j] + (a[i] - b[j])**2)", "t[i] += t[j]", "t[i] = max(t[i], t[j] + a[i]*b[j])")
+            first = self.pick("t = [1] * n", "t = [a[x] for x in range(n)]", "t = [k] * n", "t = [0] * (n + 1)\nt[0] = k")
+            if self.r.random() < 0.3:
+                out = [*first.split("\n"), f"for i in range({self.pick('1', '0')}, n):", f"    t[i] = {self.pick('min', 'max')}((t[j] + {self.value('j', ['i'])} for j in {j} if {test}), default=b[i])", "return t"]
+            else:
+                out = [*first.split("\n"), f"for i in range({self.pick('1', '0')}, n):", f"    for j in {j}:", f"        if {test}:", f"            {step}", self.pick("return t", "return sum(t)", "return max(t, default=0)")]
+        elif shape == "histogram":
+            out = ["h = [0] * (2 * n + 3)", f"for i in {i}:", f"    for j in {j}:", f"        if {test}:", f"            h[{self.pick('i + j', 'abs(a[i] - a[j]) % (n + 1)', 'j', '(i + j) % 5', 'a[j] % 3')}] += {self.pick('1', 'a[i]*b[j]', 'b[j]')}", "return h"]
+        elif shape == "find":
+            value = self.pick("True", "False")
+            other = "False" if value == "True" else "True"
+            if self.r.random() < 0.5:
+                out = [f"for i in {i}:", f"    for j in {j}:", f"        if {test}:", f"            return {value}", f"return {other}"]
+            else:
+                out = [f"ok = {other}", f"for i in {i}:", f"    for j in {j}:", f"        if {test} and {more}:", f"            ok = {value}", "            break", "return ok"]
+        elif shape == "triple":
+            out = ["x = 0", "for i in range(n):", f"    for j in {self.pick('range(i)', 'range(i+1, n)')}:", f"        for q in {self.pick('range(j)', 'range(j+1, n)', 'range(i)')}:",
+                   f"            if {test} and {self.condition('q', ['j'])}:", f"                x += {self.pick('1', 'a[i]', 'a[i]*b[q]', 'b[j]')}", "return x"]
+        else:
+            out = ["x = 0", "y = 0", f"for i in {i}:", f"    s = sum(a[{self.pick('i', '0', 'max(0, i-k)')}:{self.pick('i+1', 'n', 'i+k')}])", f"    x = max(x, s)", f"    y += {self.pick('s', 's*b[i]', '1')}", "return x, y"]
+        return "def f(a, b, k):\n    n = len(a)\n" + "".join(f"    {line}\n" for line in out)
+
     def program(self):
+        if self.r.random() < 0.35:
+            return self.statements()
         head = "def f(a, b, k):\n    n = len(a)\n"
         shape = self.pick("list", "list", "whole", "whole", "up", "up", "down", "table", "special")
         if shape == "special":

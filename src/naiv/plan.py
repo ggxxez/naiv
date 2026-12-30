@@ -727,7 +727,7 @@ class Planner:
         def body(context):
             if width:
                 fs = ", ".join(g.ex(f, context) for f, _ in piece.groups)
-                g.put(f"i64 {x}_g[] = {{{fs}}}; {x}->group[{x}->n] = index_group({x}, {x}_g);")
+                g.put(f"i64 {x}_g[] = {{{fs}}}; memcpy({x}->names + {x}->n * {width}, {x}_g, {8 * width});")
             if key is not None:
                 g.put(f"{x}->raw[{x}->n] = {g.ex(key, context)};")
             for k, e in enumerate(extra):
@@ -959,7 +959,7 @@ class Planner:
         elif x:
             gs, i = g.fresh("g"), g.fresh("spot")
             values = ", ".join(g.ex(o, context) for _, o in piece.groups)
-            g.put(f"if ({x}_bad) goto {g.label};", f"i64 {gs}[] = {{{values}}}; i64 *{i} = memo_find(&{x}->ids, {gs});", f"if ({i}) {{")
+            g.put(f"if ({x}_bad) goto {g.label};", f"i64 {gs}[] = {{{values}}}; i64 {i} = index_group({x}, {gs});", f"if ({i} >= 0) {{")
             close = "}" + close
         for k, t, e, o in zip(cells, types, mine, theirs):
             if ranked or position:
@@ -971,7 +971,7 @@ class Planner:
                     self.offer(total, y, o, t, context)
                     g.put("}")
                 continue
-            cell, seen = (f"{k}[*{i}]", f"{k}_any[*{i}]") if x else (k, f"{k}_any")
+            cell, seen = (f"{k}[{i}]", f"{k}_any[{i}]") if x else (k, f"{k}_any")
             if summing:
                 if t == "f64":
                     g.put(f"{total.name} += {cell};")
@@ -1011,13 +1011,13 @@ class Planner:
         _, (slope, start), (at, outer) = piece.body
         close = self.guarded(piece, context)
         sign = "" if kind == "min" else "-"
-        ranges = {w: (a, b) for w, a, b in context}
         t = g.fresh("lines")
 
         def add(inner):
             m, c = g.ex(slope, inner), g.ex(start, inner)
             g.put(f"if ({m} == I64_MIN || {c} == I64_MIN) {g.fail('E_OVERFLOW')}", f"lines_add({t}, {sign}{m}, {sign}{c});")
-        span = "lines_new(-((i64)1 << 62), (i64)1 << 62)"
+        span = f"lines_new({t}_from, {t}_to)"
+        g.prologue.append(self.reach(t, at, context))
         if loop is None:
             g.prologue.append([f"Lines *{t} = NULL; int {t}_bad = 0;"])
             lines, bad = self.scan(v, piece, lambda: g.put(f"{t} = {span};"), add)
@@ -1025,14 +1025,33 @@ class Planner:
             g.put(f"if ({t}_bad) goto {g.label};")
         else:
             self.arrivals(v, piece, loop, window, lambda s: g.put(f"Lines *{t} = {span};"), lambda s, inner: add(inner))
-        del ranges
         x, y = g.ex(at, context), g.fresh()
-        g.put(f"i128 {y}; if ({x} > ((i64)1 << 62) || {x} < -((i64)1 << 62)) goto {g.label};", f"if (lines_best({t}, {x}, &{y})) {{")
+        g.put(f"i128 {y}; if ({x} > {t}_to || {x} < {t}_from) goto {g.label};", f"if (lines_best({t}, {x}, &{y})) {{")
         if outer != ZERO:
             g.put(f"{y} {'+' if kind == 'min' else '-'}= {g.ex(outer, context)};")
         g.put(f"{y} = {sign}{y}; if ({y} > I64_MAX || {y} < I64_MIN) goto {g.label};")
         g.add(total, g.let("i64", f"(i64){y}"))
         g.put("}", close)
+
+    def reach(self, t, at, context):
+        """The range of points at which lines will be compared: the narrower it is, the faster."""
+        g = self.g
+        wide = [f"i64 {t}_from = -((i64)1 << 62), {t}_to = (i64)1 << 62;"]
+        used = [c for c in context if c[0] in free(at)]
+        if len(used) != 1 or any(n in g.building for n in tables(at)) or (free(used[0][1]) | free(used[0][2])) & {c[0] for c in context}:
+            return wide
+        (w, lo, hi), = used
+        lines, bad = wide, g.fresh("bad")
+        inside, loops, g.loops = [], g.loops, []
+        with g.Into(g, inside, bad):
+            g.put("{", "i64 low = I64_MAX, high = I64_MIN;")
+            g.open(w, lo, hi)
+            x = g.ex(at, ((w, lo, hi),))
+            g.put(f"if ({x} < low) low = {x};", f"if ({x} > high) high = {x};")
+            g.close()
+            g.put(f"if (low <= high && low >= {t}_from && high <= {t}_to) {{ {t}_from = low; {t}_to = high; }}", "}", f"if (0) {{ {bad}: error = OK; }}")
+        g.loops = loops
+        return [*lines, *inside]
 
     # --- convolution --------------------------------------------------------------------------------------------------
 
@@ -1161,8 +1180,12 @@ SIGN = {"add": "+", "sub": "-", "mul": "*", "floordiv": "//", "mod": "%", "div":
         "fadd": "+", "fsub": "-", "fmul": "*", "flt": "<", "fle": "<=", "feq": "==", "fne": "!="}
 
 
-def show(e) -> str:
-    """An expression as a person would write it."""
+LEVEL = {"or": 1, "and": 2, "not": 3, "lt": 4, "le": 4, "eq": 4, "ne": 4, "flt": 4, "fle": 4, "feq": 4, "fne": 4, "add": 5, "sub": 5, "fadd": 5, "fsub": 5,
+         "mul": 6, "fmul": 6, "div": 6, "floordiv": 6, "mod": 6, "neg": 7, "fneg": 7, "if": 0}
+
+
+def show(e, inside=0) -> str:
+    """An expression as a person would write it, with brackets where they are needed."""
     k = e[0]
     if k in ("int", "float", "bool"):
         return str(e[1])
@@ -1173,22 +1196,25 @@ def show(e) -> str:
     if k == "get":
         return plain_name(e[1]) + "".join(f"[{show(x)}]" for x in e[2:])
     if k == "call":
-        return f"{e[1]}({', '.join(map(show, e[2:]))})"
-    if k in SIGN:
-        return f"{show(e[1])} {SIGN[k]} {show(e[2])}"
+        return f"{plain_name(e[1])}({', '.join(map(show, e[2:]))})"
     if k in ("fkey", "float_"):
-        return show(e[1])
-    if k in ("neg", "fneg"):
-        return f"-{show(e[1])}"
-    if k == "not":
-        return f"not {show(e[1])}"
-    if k == "if":
-        return f"{show(e[2])} if {show(e[1])} else {show(e[3])}"
+        return show(e[1], inside)
     if k == "reduce":
         loops = " ".join(f"for {plain_name(v)} in range({show(lo)}, {show(hi)})" for v, lo, hi in e[2])
         tests = "".join(f" if {show(c)}" for c in e[3])
         return f"{e[1]}({show(e[4])} {loops}{tests})"
-    return f"{k.rstrip('2')}({', '.join(show(x) for x in e[1:])})"
+    level = LEVEL.get(k)
+    if k in SIGN:
+        text = f"{show(e[1], level)} {SIGN[k]} {show(e[2], level + 1)}"
+    elif k in ("neg", "fneg"):
+        text = f"-{show(e[1], level)}"
+    elif k == "not":
+        text = f"not {show(e[1], level)}"
+    elif k == "if":
+        text = f"{show(e[2], 1)} if {show(e[1], 1)} else {show(e[3])}"
+    else:
+        return f"{k.rstrip('2')}({', '.join(show(x) for x in e[1:])})"
+    return f"({text})" if level < inside else text
 
 
 __all__ = ["FALSE", "Planner", "show", "walk"]

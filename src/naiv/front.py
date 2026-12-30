@@ -134,6 +134,8 @@ class Front(Loops):
             self.fail(n, f"unknown name {n.id}")
         if found[0] == "array":
             self.fail(n, f"the list {n.id} used as a number", "index it, or reduce it with sum, min or max")
+        if found[0] == "range":
+            self.fail(n, f"the range {n.id} used as a number")
         if found[0] == "busy":
             self.fail(n, f"{n.id} is read in the loop that changes it", "a loop can add up, or take the min or max; for anything else write a function that calls itself")
         return found
@@ -404,6 +406,8 @@ class Front(Loops):
 
     def source(self, n, scope, name="i"):
         """What a loop runs over: index variable, low, high, the item, extra conditions, and several items for enumerate and zip."""
+        if isinstance(n, ast.Name) and scope.get(n.id, ("",))[0] == "range":
+            return self.source(scope[n.id][1], scope[n.id][2], name)
         v = self.fresh(name)
         i = ("var", v)
         if isinstance(n, ast.Call):
@@ -670,6 +674,12 @@ class Front(Loops):
                 self.functions[s.name] = (s, scope)
             elif isinstance(s, (ast.Assign, ast.AnnAssign)):
                 target = s.targets[0] if isinstance(s, ast.Assign) and len(s.targets) == 1 else getattr(s, "target", None)
+                if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) and scope.get(target.value.id, ("",))[0] == "array" and s.value is not None:
+                    self.set_one(target, s, scope)
+                    continue
+                if isinstance(s.value, ast.Call) and self.called(s.value) == "range" and isinstance(target, ast.Name):
+                    scope[target.id] = ("range", s.value, dict(scope))
+                    continue
                 if isinstance(target, ast.Tuple) and isinstance(s.value, ast.Tuple) and len(target.elts) == len(s.value.elts):
                     values = [self.argument(v, scope) for v in s.value.elts]
                     for t, v in zip(target.elts, values):
@@ -707,6 +717,21 @@ class Front(Loops):
     def busy_type(self, name):
         found = self.scope_before_loop.get(name)
         return self.unit.arrays[found].type if found else INT
+
+    def set_one(self, target, s, scope):
+        """table[0] = x, outside any loop: the same list with one entry changed."""
+        name = target.value.id
+        old = self.unit.arrays[scope[name][1]]
+        (at, t), value = self.expr(target.slice, scope), self.expr(s.value, scope)
+        if t != INT or len(old.sizes) != 1 or value[1] != old.type:
+            self.fail(s, "this assignment", "a list entry can be set to a value of the type of the list")
+        i = self.fresh("i")
+        before = ("get", old.name, ("var", i)) if free(old.body or ZERO) or old.kind != "list" else old.body
+        at = at if self.natural(at) else ("if", ("lt", at, ZERO), ("add", at, old.sizes[0]), at)
+        made = Array(self.fresh(name), old.type, old.sizes, "list", (i,), ("if", ("eq", ("var", i), at), value[0], before), (ZERO,), name, s.lineno)
+        self.unit.arrays[made.name] = made
+        self.unit.steps.append(made)
+        scope[name] = ("array", made.name)
 
     def is_list(self, n, scope):
         if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mult) and (isinstance(n.left, ast.List) or isinstance(n.right, ast.List)):

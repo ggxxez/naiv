@@ -1,0 +1,614 @@
+[
+ {
+  "model": "small",
+  "arm": "cpp",
+  "solutions": [
+   {
+    "name": "overlaps",
+    "code": "std::vector<int64_t> overlaps(const std::vector<int64_t>& start, const std::vector<int64_t>& end) {\n    size_t n = start.size();\n    std::vector<int64_t> s(start), e(end);\n    std::sort(s.begin(), s.end());\n    std::sort(e.begin(), e.end());\n    std::vector<int64_t> res(n);\n    for (size_t i = 0; i < n; ++i) {\n        int64_t A = std::lower_bound(s.begin(), s.end(), end[i]) - s.begin();\n        int64_t B = std::upper_bound(e.begin(), e.end(), start[i]) - e.begin();\n        res[i] = A - B - 1;\n    }\n    return res;\n}"
+   },
+   {
+    "name": "bigger_before",
+    "code": "std::vector<int64_t> bigger_before(const std::vector<int64_t>& customer, const std::vector<int64_t>& amount) {\n    size_t n = customer.size();\n    std::vector<int64_t> res(n, 0);\n    std::vector<size_t> ord(n);\n    std::iota(ord.begin(), ord.end(), 0);\n    std::stable_sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return customer[a] < customer[b]; });\n    for (size_t i = 0; i < n;) {\n        size_t j = i;\n        while (j < n && customer[ord[j]] == customer[ord[i]]) ++j;\n        std::vector<int64_t> vs;\n        for (size_t k = i; k < j; ++k) vs.push_back(amount[ord[k]]);\n        std::sort(vs.begin(), vs.end());\n        vs.erase(std::unique(vs.begin(), vs.end()), vs.end());\n        size_t m = vs.size();\n        std::vector<int64_t> bit(m + 1, 0);\n        int64_t cnt = 0;\n        for (size_t k = i; k < j; ++k) {\n            size_t idx = ord[k];\n            size_t r = std::lower_bound(vs.begin(), vs.end(), amount[idx]) - vs.begin();\n            int64_t le = 0;\n            for (size_t p = r + 1; p > 0; p -= (p & (0 - p))) le += bit[p];\n            res[idx] = cnt - le;\n            for (size_t p = r + 1; p <= m; p += (p & (0 - p))) bit[p]++;\n            cnt++;\n        }\n        i = j;\n    }\n    return res;\n}"
+   },
+   {
+    "name": "songs",
+    "code": "int64_t songs(const std::vector<int64_t>& length, int64_t minutes) {\n    int64_t M = 60 * minutes;\n    std::unordered_map<int64_t, int64_t> cnt;\n    cnt.reserve(length.size() * 2 + 1);\n    int64_t ans = 0;\n    for (int64_t x : length) {\n        int64_t r = ((x % M) + M) % M;\n        int64_t need = (M - r) % M;\n        auto it = cnt.find(need);\n        if (it != cnt.end()) ans += it->second;\n        cnt[r]++;\n    }\n    return ans;\n}"
+   },
+   {
+    "name": "steady_climb",
+    "code": "int64_t steady_climb(const std::vector<int64_t>& reading, int64_t step) {\n    size_t n = reading.size();\n    if (n == 0) return 0;\n    std::vector<int64_t> vals(reading);\n    std::sort(vals.begin(), vals.end());\n    vals.erase(std::unique(vals.begin(), vals.end()), vals.end());\n    size_t m = vals.size();\n    std::vector<int64_t> bit(m + 1, 0);\n    int64_t best = 0;\n    for (int64_t x : reading) {\n        size_t cnt = std::upper_bound(vals.begin(), vals.end(), x - step) - vals.begin();\n        int64_t q = 0;\n        for (size_t p = cnt; p > 0; p -= (p & (0 - p))) q = std::max(q, bit[p]);\n        int64_t d = q + 1;\n        best = std::max(best, d);\n        size_t r = std::lower_bound(vals.begin(), vals.end(), x) - vals.begin();\n        for (size_t p = r + 1; p <= m; p += (p & (0 - p))) bit[p] = std::max(bit[p], d);\n    }\n    return best;\n}"
+   },
+   {
+    "name": "bus_trip",
+    "code": "struct Cht {\n    struct Line { __int128 m, b; };\n    std::vector<Line> ls;\n    size_t h = 0;\n    static __int128 val(const Line& l, __int128 x) { return l.m * x + l.b; }\n    void add(__int128 m, __int128 b) {\n        if (ls.size() > h && ls.back().m == m) {\n            if (ls.back().b <= b) return;\n            ls.pop_back();\n        }\n        while (ls.size() - h >= 2) {\n            const Line& l1 = ls[ls.size() - 2];\n            const Line& l2 = ls.back();\n            if ((b - l1.b) * (l1.m - l2.m) <= (l2.b - l1.b) * (l1.m - m)) ls.pop_back();\n            else break;\n        }\n        ls.push_back({m, b});\n    }\n    __int128 query(__int128 x) {\n        while (h + 1 < ls.size() && val(ls[h + 1], x) <= val(ls[h], x)) ++h;\n        return val(ls[h], x);\n    }\n};\n\nint64_t bus_trip(const std::vector<int64_t>& stop, const std::vector<int64_t>& toll) {\n    size_t n = stop.size();\n    Cht cht;\n    __int128 s0 = stop[0];\n    cht.add(-2 * s0, s0 * s0);\n    __int128 last = 0;\n    for (size_t i = 1; i < n; ++i) {\n        __int128 x = stop[i];\n        __int128 d = cht.query(x) + x * x + toll[i];\n        last = d;\n        cht.add(-2 * x, d + x * x);\n    }\n    return static_cast<int64_t>(last);\n}"
+   },
+   {
+    "name": "hold",
+    "code": "int64_t hold(const std::vector<int64_t>& price, int64_t days) {\n    int64_t n = price.size();\n    int64_t best = 0;\n    int64_t minP = std::numeric_limits<int64_t>::max();\n    for (int64_t j = days; j < n; ++j) {\n        minP = std::min(minP, price[j - days]);\n        best = std::max(best, price[j] - minP);\n    }\n    return best;\n}"
+   },
+   {
+    "name": "near_twins",
+    "code": "int64_t near_twins(const std::vector<int64_t>& a, int64_t value_gap, int64_t place_gap) {\n    int64_t n = a.size();\n    if (n < 2 || value_gap < 0 || place_gap < 1) return 0;\n    std::vector<int64_t> vals(a);\n    std::sort(vals.begin(), vals.end());\n    vals.erase(std::unique(vals.begin(), vals.end()), vals.end());\n    size_t m = vals.size();\n    std::vector<int64_t> bit(m + 1, 0);\n    auto rk = [&](int64_t v) { return (size_t)(std::lower_bound(vals.begin(), vals.end(), v) - vals.begin()); };\n    auto add = [&](size_t r, int64_t d) { for (size_t p = r + 1; p <= m; p += (p & (0 - p))) bit[p] += d; };\n    auto pre = [&](size_t c) { int64_t s = 0; for (size_t p = c; p > 0; p -= (p & (0 - p))) s += bit[p]; return s; };\n    int64_t ans = 0;\n    for (int64_t j = 0; j < n; ++j) {\n        if (j >= 1) add(rk(a[j - 1]), 1);\n        int64_t old = j - 1 - place_gap;\n        if (old >= 0) add(rk(a[old]), -1);\n        int64_t lo = a[j] - value_gap, hi = a[j] + value_gap;\n        size_t L = std::lower_bound(vals.begin(), vals.end(), lo) - vals.begin();\n        size_t R = std::upper_bound(vals.begin(), vals.end(), hi) - vals.begin();\n        ans += pre(R) - pre(L);\n    }\n    return ans;\n}"
+   },
+   {
+    "name": "cooler_by",
+    "code": "std::vector<int64_t> cooler_by(const std::vector<int64_t>& temp, int64_t k) {\n    int64_t n = temp.size();\n    std::vector<int64_t> out(n, 0);\n    std::deque<int64_t> dq;\n    for (int64_t i = 0; i < n; ++i) {\n        while (!dq.empty() && temp[dq.back()] <= temp[i]) dq.pop_back();\n        dq.push_back(i);\n        while (dq.front() + k < i) dq.pop_front();\n        out[i] = temp[dq.front()] - temp[i];\n    }\n    return out;\n}"
+   },
+   {
+    "name": "peaks",
+    "code": "int64_t peaks(const std::vector<int64_t>& a) {\n    size_t n = a.size();\n    std::vector<int64_t> vals(a);\n    std::sort(vals.begin(), vals.end());\n    vals.erase(std::unique(vals.begin(), vals.end()), vals.end());\n    size_t m = vals.size();\n    std::vector<int64_t> bit(m + 1, 0), L(n, 0), R(n, 0);\n    auto rk = [&](int64_t v) { return (size_t)(std::lower_bound(vals.begin(), vals.end(), v) - vals.begin()); };\n    auto add = [&](size_t r) { for (size_t p = r + 1; p <= m; p += (p & (0 - p))) bit[p]++; };\n    auto pre = [&](size_t c) { int64_t s = 0; for (size_t p = c; p > 0; p -= (p & (0 - p))) s += bit[p]; return s; };\n    for (size_t i = 0; i < n; ++i) {\n        L[i] = pre(rk(a[i]));\n        add(rk(a[i]));\n    }\n    std::fill(bit.begin(), bit.end(), 0);\n    for (size_t i = n; i-- > 0;) {\n        R[i] = pre(rk(a[i]));\n        add(rk(a[i]));\n    }\n    int64_t ans = 0;\n    for (size_t i = 0; i < n; ++i) ans += L[i] * R[i];\n    return ans;\n}"
+   },
+   {
+    "name": "weighted_distance",
+    "code": "int64_t weighted_distance(const std::vector<int64_t>& x, const std::vector<int64_t>& w) {\n    size_t n = x.size();\n    std::vector<size_t> ord(n);\n    std::iota(ord.begin(), ord.end(), 0);\n    std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return x[a] < x[b]; });\n    __int128 W = 0, S = 0, ans = 0;\n    for (size_t idx : ord) {\n        __int128 xi = x[idx], wi = w[idx];\n        ans += wi * (xi * W - S);\n        W += wi;\n        S += wi * xi;\n    }\n    return static_cast<int64_t>(ans);\n}"
+   },
+   {
+    "name": "runs_with_sum",
+    "code": "int64_t runs_with_sum(const std::vector<int64_t>& a, int64_t total) {\n    std::unordered_map<int64_t, int64_t> cnt;\n    cnt.reserve(a.size() * 2 + 2);\n    cnt[0] = 1;\n    int64_t P = 0, ans = 0;\n    for (int64_t x : a) {\n        P += x;\n        auto it = cnt.find(P - total);\n        if (it != cnt.end()) ans += it->second;\n        cnt[P]++;\n    }\n    return ans;\n}"
+   },
+   {
+    "name": "longest_within",
+    "code": "int64_t longest_within(const std::vector<int64_t>& a, int64_t budget) {\n    std::vector<int64_t> recP{0};\n    std::vector<int64_t> recI{0};\n    int64_t P = 0, best = 0;\n    for (size_t j = 1; j <= a.size(); ++j) {\n        P += a[j - 1];\n        auto pos = std::lower_bound(recP.begin(), recP.end(), P - budget);\n        if (pos != recP.end()) best = std::max<int64_t>(best, (int64_t)j - recI[pos - recP.begin()]);\n        if (P > recP.back()) {\n            recP.push_back(P);\n            recI.push_back((int64_t)j);\n        }\n    }\n    return best;\n}"
+   },
+   {
+    "name": "bargains",
+    "code": "int64_t bargains(const std::vector<int64_t>& price, const std::vector<int64_t>& quality) {\n    size_t n = price.size();\n    std::vector<size_t> ord(n);\n    std::iota(ord.begin(), ord.end(), 0);\n    std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return price[a] < price[b]; });\n    int64_t runMax = std::numeric_limits<int64_t>::min();\n    int64_t count = 0;\n    for (size_t i = 0; i < n;) {\n        size_t j = i;\n        while (j < n && price[ord[j]] == price[ord[i]]) ++j;\n        for (size_t k = i; k < j; ++k) runMax = std::max(runMax, quality[ord[k]]);\n        for (size_t k = i; k < j; ++k)\n            if (quality[ord[k]] >= runMax) ++count;\n        i = j;\n    }\n    return count;\n}"
+   },
+   {
+    "name": "doubled",
+    "code": "int64_t doubled(const std::vector<int64_t>& a) {\n    size_t n = a.size();\n    std::vector<int64_t> b(n);\n    for (size_t i = 0; i < n; ++i) b[i] = 2 * a[i];\n    std::vector<int64_t> uq(b);\n    std::sort(uq.begin(), uq.end());\n    uq.erase(std::unique(uq.begin(), uq.end()), uq.end());\n    size_t m = uq.size();\n    std::vector<int64_t> bit(m + 1, 0);\n    int64_t ans = 0;\n    for (size_t j = 0; j < n; ++j) {\n        size_t pos = std::lower_bound(uq.begin(), uq.end(), a[j]) - uq.begin();\n        for (size_t p = pos; p > 0; p -= (p & (0 - p))) ans += bit[p];\n        size_t r = std::lower_bound(uq.begin(), uq.end(), b[j]) - uq.begin();\n        for (size_t p = r + 1; p <= m; p += (p & (0 - p))) bit[p]++;\n    }\n    return ans;\n}"
+   },
+   {
+    "name": "echo",
+    "code": "std::vector<int64_t> echo(const std::vector<int64_t>& sound, const std::vector<int64_t>& room) {\n    using u64 = uint64_t;\n    size_t n = sound.size(), m = room.size();\n    std::vector<int64_t> out(n, 0);\n    if (n == 0 || m == 0) return out;\n    const u64 P[3] = {998244353ULL, 167772161ULL, 469762049ULL};\n    auto pw = [](u64 b, u64 e, u64 md) {\n        u64 r = 1 % md;\n        b %= md;\n        while (e) {\n            if (e & 1) r = (__uint128_t)r * b % md;\n            b = (__uint128_t)b * b % md;\n            e >>= 1;\n        }\n        return r;\n    };\n    auto ntt = [&](std::vector<u64>& a, bool inv, u64 p) {\n        size_t sz = a.size();\n        for (size_t i = 1, j = 0; i < sz; ++i) {\n            size_t bit = sz >> 1;\n            for (; j & bit; bit >>= 1) j ^= bit;\n            j ^= bit;\n            if (i < j) std::swap(a[i], a[j]);\n        }\n        for (size_t len = 2; len <= sz; len <<= 1) {\n            u64 w = pw(3, (p - 1) / len, p);\n            if (inv) w = pw(w, p - 2, p);\n            for (size_t i = 0; i < sz; i += len) {\n                u64 wn = 1;\n                for (size_t j = 0; j < len / 2; ++j) {\n                    u64 u = a[i + j];\n                    u64 v = (__uint128_t)a[i + j + len / 2] * wn % p;\n                    a[i + j] = (u + v) % p;\n                    a[i + j + len / 2] = (u + p - v) % p;\n                    wn = (__uint128_t)wn * w % p;\n                }\n            }\n        }\n        if (inv) {\n            u64 ni = pw(sz, p - 2, p);\n            for (auto& x : a) x = (__uint128_t)x * ni % p;\n        }\n    };\n    size_t need = n + m - 1;\n    size_t sz = 1;\n    while (sz < need) sz <<= 1;\n    std::vector<u64> res[3];\n    for (int t = 0; t < 3; ++t) {\n        u64 p = P[t];\n        int64_t pp = (int64_t)p;\n        std::vector<u64> A(sz, 0), B(sz, 0);\n        for (size_t i = 0; i < n; ++i) A[i] = (u64)(((sound[i] % pp) + pp) % pp);\n        for (size_t j = 0; j < m; ++j) B[j] = (u64)(((room[j] % pp) + pp) % pp);\n        ntt(A, false, p);\n        ntt(B, false, p);\n        for (size_t i = 0; i < sz; ++i) A[i] = (__uint128_t)A[i] * B[i] % p;\n        ntt(A, true, p);\n        res[t] = A;\n    }\n    u64 p1 = P[0], p2 = P[1], p3 = P[2];\n    u64 inv12 = pw(p1 % p2, p2 - 2, p2);\n    u64 m12 = p1 * p2;\n    u64 inv3 = pw(m12 % p3, p3 - 2, p3);\n    __int128 M12 = (__int128)p1 * p2;\n    __int128 M = M12 * p3;\n    for (size_t k = 0; k < n; ++k) {\n        u64 r1 = res[0][k], r2 = res[1][k], r3 = res[2][k];\n        u64 t2 = (r2 + p2 - r1 % p2) % p2 * inv12 % p2;\n        __int128 x12 = (__int128)r1 + (__int128)p1 * t2;\n        u64 x12m3 = (u64)(x12 % p3);\n        u64 t3 = (r3 + p3 - x12m3) % p3 * inv3 % p3;\n        __int128 x = x12 + M12 * t3;\n        if (x > M / 2) x -= M;\n        out[k] = (int64_t)x;\n    }\n    return out;\n}"
+   },
+   {
+    "name": "last_bigger",
+    "code": "std::vector<int64_t> last_bigger(const std::vector<int64_t>& a) {\n    size_t n = a.size();\n    std::vector<int64_t> res(n, -1);\n    std::vector<size_t> st;\n    for (size_t i = 0; i < n; ++i) {\n        while (!st.empty() && a[st.back()] <= a[i]) st.pop_back();\n        res[i] = st.empty() ? -1 : (int64_t)st.back();\n        st.push_back(i);\n    }\n    return res;\n}"
+   },
+   {
+    "name": "loudest",
+    "code": "std::vector<int64_t> loudest(const std::vector<int64_t>& power) {\n    int64_t n = power.size();\n    std::vector<int64_t> pre(n), suf(n), res(n);\n    for (int64_t i = 0; i < n; ++i) {\n        int64_t v = power[i] + i;\n        pre[i] = (i == 0) ? v : std::max(pre[i - 1], v);\n    }\n    for (int64_t i = n - 1; i >= 0; --i) {\n        int64_t v = power[i] - i;\n        suf[i] = (i == n - 1) ? v : std::max(suf[i + 1], v);\n    }\n    for (int64_t i = 0; i < n; ++i) res[i] = std::max(pre[i] - i, suf[i] + i);\n    return res;\n}"
+   },
+   {
+    "name": "mixed_pairs",
+    "code": "int64_t mixed_pairs(const std::vector<int64_t>& size, const std::vector<int64_t>& colour) {\n    size_t n = size.size();\n    std::vector<std::pair<int64_t, int64_t>> v(n);\n    for (size_t i = 0; i < n; ++i) v[i] = {size[i], colour[i]};\n    std::sort(v.begin(), v.end());\n    int64_t ans = 0;\n    for (size_t i = 0; i < n;) {\n        size_t j = i;\n        while (j < n && v[j].first == v[i].first) ++j;\n        int64_t tot = (int64_t)(j - i);\n        ans += tot * (tot - 1) / 2;\n        for (size_t k = i; k < j;) {\n            size_t l = k;\n            while (l < j && v[l] == v[k]) ++l;\n            int64_t c = (int64_t)(l - k);\n            ans -= c * (c - 1) / 2;\n            k = l;\n        }\n        i = j;\n    }\n    return ans;\n}"
+   },
+   {
+    "name": "job_chain",
+    "code": "int64_t job_chain(const std::vector<int64_t>& start, const std::vector<int64_t>& end, const std::vector<int64_t>& pay) {\n    size_t n = start.size();\n    std::vector<int64_t> se(end);\n    std::sort(se.begin(), se.end());\n    se.erase(std::unique(se.begin(), se.end()), se.end());\n    size_t m = se.size();\n    std::vector<int64_t> bit(m + 1, 0);\n    int64_t best = 0;\n    for (size_t i = 0; i < n; ++i) {\n        size_t cnt = std::upper_bound(se.begin(), se.end(), start[i]) - se.begin();\n        int64_t q = 0;\n        for (size_t p = cnt; p > 0; p -= (p & (0 - p))) q = std::max(q, bit[p]);\n        int64_t d = pay[i] + q;\n        best = std::max(best, d);\n        size_t r = std::lower_bound(se.begin(), se.end(), end[i]) - se.begin();\n        for (size_t p = r + 1; p <= m; p += (p & (0 - p))) bit[p] = std::max(bit[p], d);\n    }\n    return best;\n}"
+   },
+   {
+    "name": "cheaper_total",
+    "code": "std::vector<int64_t> cheaper_total(const std::vector<int64_t>& price) {\n    size_t n = price.size();\n    std::vector<int64_t> uq(price);\n    std::sort(uq.begin(), uq.end());\n    uq.erase(std::unique(uq.begin(), uq.end()), uq.end());\n    size_t m = uq.size();\n    std::vector<int64_t> bit(m + 1, 0), res(n, 0);\n    for (size_t i = 0; i < n; ++i) {\n        size_t r = std::lower_bound(uq.begin(), uq.end(), price[i]) - uq.begin();\n        int64_t s = 0;\n        for (size_t p = r; p > 0; p -= (p & (0 - p))) s += bit[p];\n        res[i] = s;\n        for (size_t p = r + 1; p <= m; p += (p & (0 - p))) bit[p] += price[i];\n    }\n    return res;\n}"
+   },
+   {
+    "name": "repeated",
+    "code": "int64_t repeated(const std::vector<int64_t>& a) {\n    std::vector<int64_t> s(a);\n    std::sort(s.begin(), s.end());\n    int64_t ans = 0;\n    for (size_t i = 0; i < s.size();) {\n        size_t j = i;\n        while (j < s.size() && s[j] == s[i]) ++j;\n        if (j - i >= 2) ++ans;\n        i = j;\n    }\n    return ans;\n}"
+   },
+   {
+    "name": "cut_costs",
+    "code": "struct Cht {\n    struct Line { __int128 m, b; };\n    std::vector<Line> ls;\n    size_t h = 0;\n    static __int128 val(const Line& l, __int128 x) { return l.m * x + l.b; }\n    void add(__int128 m, __int128 b) {\n        if (ls.size() > h && ls.back().m == m) {\n            if (ls.back().b <= b) return;\n            ls.pop_back();\n        }\n        while (ls.size() - h >= 2) {\n            const Line& l1 = ls[ls.size() - 2];\n            const Line& l2 = ls.back();\n            if ((b - l1.b) * (l1.m - l2.m) <= (l2.b - l1.b) * (l1.m - m)) ls.pop_back();\n            else break;\n        }\n        ls.push_back({m, b});\n    }\n    __int128 query(__int128 x) {\n        while (h + 1 < ls.size() && val(ls[h + 1], x) <= val(ls[h], x)) ++h;\n        return val(ls[h], x);\n    }\n};\n\nint64_t cut_costs(const std::vector<int64_t>& a, int64_t fee) {\n    Cht cht;\n    __int128 F = fee, P = 0, dp = 0;\n    cht.add(0, F);\n    for (int64_t v : a) {\n        P += v;\n        dp = cht.query(P) + P * P;\n        cht.add(-2 * P, dp + F + P * P);\n    }\n    return static_cast<int64_t>(dp);\n}"
+   },
+   {
+    "name": "in_range",
+    "code": "std::vector<int64_t> in_range(const std::vector<int64_t>& reading, const std::vector<int64_t>& low, const std::vector<int64_t>& high) {\n    std::vector<int64_t> r(reading);\n    std::sort(r.begin(), r.end());\n    size_t q = low.size();\n    std::vector<int64_t> res(q, 0);\n    for (size_t i = 0; i < q; ++i) {\n        if (low[i] > high[i]) continue;\n        res[i] = (int64_t)(std::upper_bound(r.begin(), r.end(), high[i]) - std::lower_bound(r.begin(), r.end(), low[i]));\n    }\n    return res;\n}"
+   },
+   {
+    "name": "two_windows",
+    "code": "int64_t two_windows(const std::vector<int64_t>& a, int64_t k) {\n    int64_t n = a.size();\n    std::vector<int64_t> P(n + 1, 0);\n    for (int64_t i = 0; i < n; ++i) P[i + 1] = P[i] + a[i];\n    int64_t cnt = n - k + 1;\n    std::vector<int64_t> W(cnt), pm(cnt);\n    for (int64_t s = 0; s < cnt; ++s) W[s] = P[s + k] - P[s];\n    for (int64_t s = 0; s < cnt; ++s) pm[s] = (s == 0) ? W[s] : std::max(pm[s - 1], W[s]);\n    int64_t best = std::numeric_limits<int64_t>::min();\n    for (int64_t j = k; j <= n - k; ++j) best = std::max(best, W[j] + pm[j - k]);\n    return best;\n}"
+   }
+  ]
+ },
+ {
+  "model": "small",
+  "arm": "naiv",
+  "solutions": [
+   {
+    "name": "overlaps",
+    "code": "def overlaps(start: list[int], end: list[int]) -> list[int]:\n    n = len(start)\n    return [sum(1 for j in range(n) if j != i and start[j] < end[i] and start[i] < end[j]) for i in range(n)]"
+   },
+   {
+    "name": "bigger_before",
+    "code": "def bigger_before(customer: list[int], amount: list[int]) -> list[int]:\n    return [sum(1 for j in range(i) if customer[j] == customer[i] and amount[j] > amount[i]) for i in range(len(amount))]"
+   },
+   {
+    "name": "songs",
+    "code": "def songs(length: list[int], minutes: int) -> int:\n    m = minutes * 60\n    n = len(length)\n    return sum(1 for i in range(n) for j in range(i + 1, n) if (length[i] + length[j]) % m == 0)"
+   },
+   {
+    "name": "steady_climb",
+    "code": "def steady_climb(reading: list[int], step: int) -> int:\n    n = len(reading)\n    best = [1] * n\n    for i in range(n):\n        for j in range(i):\n            if reading[i] - reading[j] >= step:\n                best[i] = max(best[i], best[j] + 1)\n    return max(best, default=0)"
+   },
+   {
+    "name": "bus_trip",
+    "code": "def bus_trip(stop: list[int], toll: list[int]) -> int:\n    n = len(stop)\n    cost = [0] * n\n    for i in range(1, n):\n        cost[i] = min(cost[j] + (stop[i] - stop[j]) ** 2 + toll[i] for j in range(i))\n    return cost[n - 1]"
+   },
+   {
+    "name": "hold",
+    "code": "def hold(price: list[int], days: int) -> int:\n    n = len(price)\n    return max(0, max((price[j] - price[i] for i in range(n) for j in range(n) if j - i >= days), default=0))"
+   },
+   {
+    "name": "near_twins",
+    "code": "def near_twins(a: list[int], value_gap: int, place_gap: int) -> int:\n    n = len(a)\n    return sum(1 for i in range(n) for j in range(i + 1, n) if j - i <= place_gap and abs(a[i] - a[j]) <= value_gap)"
+   },
+   {
+    "name": "cooler_by",
+    "code": "def cooler_by(temp: list[int], k: int) -> list[int]:\n    return [max(temp[max(0, i - k):i + 1]) - temp[i] for i in range(len(temp))]"
+   },
+   {
+    "name": "peaks",
+    "code": "def peaks(a: list[int]) -> int:\n    n = len(a)\n    return sum(1 for j in range(n) for i in range(j) for k in range(j + 1, n) if a[i] < a[j] and a[k] < a[j])"
+   },
+   {
+    "name": "weighted_distance",
+    "code": "def weighted_distance(x: list[int], w: list[int]) -> int:\n    n = len(x)\n    return sum(w[i] * w[j] * abs(x[i] - x[j]) for i in range(n) for j in range(i + 1, n))"
+   },
+   {
+    "name": "runs_with_sum",
+    "code": "def runs_with_sum(a: list[int], total: int) -> int:\n    n = len(a)\n    return sum(1 for i in range(n) for j in range(i, n) if sum(a[i:j + 1]) == total)"
+   },
+   {
+    "name": "longest_within",
+    "code": "def longest_within(a: list[int], budget: int) -> int:\n    n = len(a)\n    return max((j - i + 1 for i in range(n) for j in range(i, n) if sum(a[i:j + 1]) <= budget), default=0)"
+   },
+   {
+    "name": "bargains",
+    "code": "def bargains(price: list[int], quality: list[int]) -> int:\n    n = len(price)\n    return sum(1 for i in range(n) if not any(price[j] <= price[i] and quality[j] > quality[i] for j in range(n)))"
+   },
+   {
+    "name": "doubled",
+    "code": "def doubled(a: list[int]) -> int:\n    n = len(a)\n    return sum(1 for i in range(n) for j in range(i + 1, n) if a[j] > 2 * a[i])"
+   },
+   {
+    "name": "echo",
+    "code": "def echo(sound: list[int], room: list[int]) -> list[int]:\n    return [sum(sound[k - d] * room[d] for d in range(len(room)) if k - d >= 0) for k in range(len(sound))]"
+   },
+   {
+    "name": "last_bigger",
+    "code": "def last_bigger(a: list[int]) -> list[int]:\n    return [max((j for j in range(i) if a[j] > a[i]), default=-1) for i in range(len(a))]"
+   },
+   {
+    "name": "loudest",
+    "code": "def loudest(power: list[int]) -> list[int]:\n    n = len(power)\n    return [max(power[j] - abs(i - j) for j in range(n)) for i in range(n)]"
+   },
+   {
+    "name": "mixed_pairs",
+    "code": "def mixed_pairs(size: list[int], colour: list[int]) -> int:\n    n = len(size)\n    return sum(1 for i in range(n) for j in range(i + 1, n) if size[i] == size[j] and colour[i] != colour[j])"
+   },
+   {
+    "name": "job_chain",
+    "code": "def job_chain(start: list[int], end: list[int], pay: list[int]) -> int:\n    n = len(start)\n    best = [0] * n\n    for i in range(n):\n        best[i] = pay[i]\n        for j in range(i):\n            if start[i] >= end[j]:\n                best[i] = max(best[i], best[j] + pay[i])\n    return max(best, default=0)"
+   },
+   {
+    "name": "cheaper_total",
+    "code": "def cheaper_total(price: list[int]) -> list[int]:\n    return [sum(price[j] for j in range(i) if price[j] < price[i]) for i in range(len(price))]"
+   },
+   {
+    "name": "repeated",
+    "code": "def repeated(a: list[int]) -> int:\n    return len(set(x for x in a if a.count(x) >= 2))"
+   },
+   {
+    "name": "cut_costs",
+    "code": "def cut_costs(a: list[int], fee: int) -> int:\n    n = len(a)\n    dp = [0] * (n + 1)\n    for i in range(1, n + 1):\n        dp[i] = min(dp[j] + fee + sum(a[j:i]) ** 2 for j in range(i))\n    return dp[n]"
+   },
+   {
+    "name": "in_range",
+    "code": "def in_range(reading: list[int], low: list[int], high: list[int]) -> list[int]:\n    return [sum(1 for r in reading if low[q] <= r <= high[q]) for q in range(len(low))]"
+   },
+   {
+    "name": "two_windows",
+    "code": "def two_windows(a: list[int], k: int) -> int:\n    starts = range(len(a) - k + 1)\n    return max(sum(a[s:s + k]) + sum(a[t:t + k]) for s in starts for t in starts if t >= s + k)"
+   }
+  ]
+ },
+ {
+  "model": "medium",
+  "arm": "cpp",
+  "solutions": [
+   {
+    "name": "overlaps",
+    "code": "std::vector<int64_t> overlaps(const std::vector<int64_t>& start, const std::vector<int64_t>& end) {\n    std::vector<int64_t> s(start), e(end);\n    std::sort(s.begin(), s.end());\n    std::sort(e.begin(), e.end());\n    int64_t n = start.size();\n    std::vector<int64_t> r(n);\n    for (int64_t i = 0; i < n; i++) {\n        int64_t before = std::upper_bound(e.begin(), e.end(), start[i]) - e.begin();\n        int64_t after = s.end() - std::lower_bound(s.begin(), s.end(), end[i]);\n        r[i] = n - 1 - before - after;\n    }\n    return r;\n}"
+   },
+   {
+    "name": "bigger_before",
+    "code": "std::vector<int64_t> bigger_before(const std::vector<int64_t>& customer, const std::vector<int64_t>& amount) {\n    int n = customer.size();\n    std::vector<std::pair<int64_t,int>> p(n);\n    for (int i = 0; i < n; i++) p[i] = {customer[i], i};\n    std::sort(p.begin(), p.end());\n    std::vector<int64_t> res(n), v;\n    std::vector<int> t;\n    for (int l = 0, r = 0; l < n; l = r) {\n        while (r < n && p[r].first == p[l].first) r++;\n        v.clear();\n        for (int i = l; i < r; i++) v.push_back(amount[p[i].second]);\n        std::sort(v.begin(), v.end());\n        v.erase(std::unique(v.begin(), v.end()), v.end());\n        int m = v.size();\n        t.assign(m + 1, 0);\n        for (int i = l; i < r; i++) {\n            int id = p[i].second;\n            int k = std::lower_bound(v.begin(), v.end(), amount[id]) - v.begin() + 1;\n            int le = 0;\n            for (int x = k; x > 0; x &= x - 1) le += t[x];\n            res[id] = (i - l) - le;\n            for (int x = k; x <= m; x += x & -x) t[x]++;\n        }\n    }\n    return res;\n}"
+   },
+   {
+    "name": "songs",
+    "code": "int64_t songs(const std::vector<int64_t>& length, int64_t minutes) {\n    __int128 M = (__int128)minutes * 60;\n    size_t n = length.size();\n    std::vector<__int128> r(n);\n    for (size_t i = 0; i < n; i++) {\n        __int128 x;\n        if (M <= INT64_MAX) x = length[i] % (int64_t)M;\n        else x = length[i];\n        if (x < 0) x += M;\n        r[i] = x;\n    }\n    std::sort(r.begin(), r.end());\n    int64_t res = 0;\n    size_t i = 0;\n    while (i < n) {\n        size_t j = i;\n        while (j < n && r[j] == r[i]) j++;\n        int64_t c = j - i;\n        __int128 o = r[i] == 0 ? (__int128)0 : M - r[i];\n        if (o == r[i]) res += c * (c - 1) / 2;\n        else if (o > r[i]) {\n            auto pr = std::equal_range(r.begin() + j, r.end(), o);\n            res += c * (int64_t)(pr.second - pr.first);\n        }\n        i = j;\n    }\n    return res;\n}"
+   },
+   {
+    "name": "steady_climb",
+    "code": "int64_t steady_climb(const std::vector<int64_t>& reading, int64_t step) {\n    std::vector<int64_t> t;\n    for (int64_t x : reading) {\n        size_t pos = 0;\n        if (x >= INT64_MIN + step) pos = std::upper_bound(t.begin(), t.end(), x - step) - t.begin();\n        if (pos == t.size()) t.push_back(x);\n        else t[pos] = std::min(t[pos], x);\n    }\n    return t.size();\n}"
+   },
+   {
+    "name": "bus_trip",
+    "code": "int64_t bus_trip(const std::vector<int64_t>& stop, const std::vector<int64_t>& toll) {\n    struct L { int64_t m; __int128 b; };\n    size_t n = stop.size();\n    std::vector<L> h;\n    h.reserve(n);\n    size_t head = 0;\n    h.push_back({0, 0});\n    __int128 d = 0;\n    for (size_t i = 1; i < n; i++) {\n        int64_t x = stop[i] - stop[0];\n        while (h.size() - head > 1 && (__int128)h[head+1].m * x + h[head+1].b <= (__int128)h[head].m * x + h[head].b) head++;\n        d = (__int128)h[head].m * x + h[head].b + (__int128)x * x + toll[i];\n        L c{-2 * x, d + (__int128)x * x};\n        while (h.size() - head > 1) {\n            const L& a = h[h.size()-2];\n            const L& b = h.back();\n            if ((c.b - a.b) * (a.m - b.m) <= (b.b - a.b) * (a.m - c.m)) h.pop_back();\n            else break;\n        }\n        h.push_back(c);\n    }\n    return (int64_t)d;\n}"
+   },
+   {
+    "name": "hold",
+    "code": "int64_t hold(const std::vector<int64_t>& price, int64_t days) {\n    int64_t n = price.size(), best = 0, mn = INT64_MAX;\n    if (days >= n) return 0;\n    for (int64_t j = days; j < n; j++) {\n        mn = std::min(mn, price[j - days]);\n        if (price[j] > mn) best = std::max(best, price[j] - mn);\n    }\n    return best;\n}"
+   },
+   {
+    "name": "near_twins",
+    "code": "int64_t near_twins(const std::vector<int64_t>& a, int64_t value_gap, int64_t place_gap) {\n    int n = a.size();\n    if (value_gap < 0 || place_gap <= 0 || n < 2) return 0;\n    std::vector<std::pair<int64_t,int>> p(n);\n    for (int i = 0; i < n; i++) p[i] = {a[i], i};\n    std::sort(p.begin(), p.end());\n    std::vector<int> rk(n), L(n), R(n), t(n + 1, 0);\n    int lo = 0, hi = 0;\n    for (int s = 0; s < n; s++) {\n        __int128 v = p[s].first;\n        while (p[lo].first < v - value_gap) lo++;\n        while (hi < n && p[hi].first <= v + value_gap) hi++;\n        int id = p[s].second;\n        rk[id] = s;\n        L[id] = lo;\n        R[id] = hi;\n    }\n    auto add = [&](int k, int d) { for (k++; k <= n; k += k & -k) t[k] += d; };\n    auto get = [&](int k) { int s = 0; for (; k > 0; k &= k - 1) s += t[k]; return s; };\n    int64_t res = 0;\n    for (int i = 0; i < n; i++) {\n        if (i > place_gap) add(rk[i - place_gap - 1], -1);\n        res += get(R[i]) - get(L[i]);\n        add(rk[i], 1);\n    }\n    return res;\n}"
+   },
+   {
+    "name": "cooler_by",
+    "code": "std::vector<int64_t> cooler_by(const std::vector<int64_t>& temp, int64_t k) {\n    int64_t n = temp.size();\n    std::vector<int64_t> r(n), q(n);\n    int64_t h = 0, t = 0;\n    for (int64_t i = 0; i < n; i++) {\n        while (t > h && temp[q[t-1]] <= temp[i]) t--;\n        q[t++] = i;\n        while (i - q[h] > k) h++;\n        r[i] = temp[q[h]] - temp[i];\n    }\n    return r;\n}"
+   },
+   {
+    "name": "peaks",
+    "code": "int64_t peaks(const std::vector<int64_t>& a) {\n    int n = a.size();\n    std::vector<std::pair<int64_t,int>> p(n);\n    for (int i = 0; i < n; i++) p[i] = {a[i], i};\n    std::sort(p.begin(), p.end());\n    std::vector<int> rk(n), t(n + 1, 0);\n    int cur = 0;\n    for (int s = 0; s < n; s++) {\n        if (s && p[s].first != p[s-1].first) cur = s;\n        rk[p[s].second] = cur;\n    }\n    auto add = [&](int k) { for (k++; k <= n; k += k & -k) t[k]++; };\n    auto get = [&](int k) { int s = 0; for (; k > 0; k &= k - 1) s += t[k]; return s; };\n    std::vector<int> left(n);\n    for (int i = 0; i < n; i++) { left[i] = get(rk[i]); add(rk[i]); }\n    std::fill(t.begin(), t.end(), 0);\n    int64_t res = 0;\n    for (int i = n - 1; i >= 0; i--) { res += (int64_t)left[i] * get(rk[i]); add(rk[i]); }\n    return res;\n}"
+   },
+   {
+    "name": "weighted_distance",
+    "code": "int64_t weighted_distance(const std::vector<int64_t>& x, const std::vector<int64_t>& w) {\n    size_t n = x.size();\n    std::vector<std::pair<int64_t,int64_t>> p(n);\n    __int128 total = 0;\n    for (size_t i = 0; i < n; i++) { p[i] = {x[i], w[i]}; total += w[i]; }\n    std::sort(p.begin(), p.end());\n    __int128 left = 0, res = 0;\n    for (size_t i = 0; i + 1 < n; i++) {\n        left += p[i].second;\n        __int128 gap = (__int128)p[i+1].first - p[i].first;\n        res += gap * left * (total - left);\n    }\n    return (int64_t)res;\n}"
+   },
+   {
+    "name": "runs_with_sum",
+    "code": "int64_t runs_with_sum(const std::vector<int64_t>& a, int64_t total) {\n    size_t n = a.size();\n    int bits = 4;\n    while ((size_t(1) << bits) < 2 * (n + 2)) bits++;\n    size_t cap = size_t(1) << bits, mask = cap - 1;\n    std::vector<uint64_t> key(cap);\n    std::vector<int64_t> cnt(cap, 0);\n    uint64_t seed = std::chrono::steady_clock::now().time_since_epoch().count();\n    auto find = [&](uint64_t k) {\n        uint64_t z = k + seed;\n        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;\n        z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;\n        z ^= z >> 31;\n        size_t h = z & mask;\n        while (cnt[h] && key[h] != k) h = (h + 1) & mask;\n        return h;\n    };\n    uint64_t p = 0;\n    size_t h = find(0);\n    key[h] = 0;\n    cnt[h] = 1;\n    int64_t res = 0;\n    for (int64_t v : a) {\n        p += (uint64_t)v;\n        res += cnt[find(p - (uint64_t)total)];\n        size_t s = find(p);\n        key[s] = p;\n        cnt[s]++;\n    }\n    return res;\n}"
+   },
+   {
+    "name": "longest_within",
+    "code": "int64_t longest_within(const std::vector<int64_t>& a, int64_t budget) {\n    int64_t n = a.size();\n    std::vector<int64_t> m(n + 1, 0);\n    int64_t p = 0, best = 0;\n    for (int64_t j = 1; j <= n; j++) {\n        p += a[j-1];\n        __int128 T = (__int128)p - budget;\n        if (T <= m[j-1]) {\n            int64_t i = 0;\n            if (T > INT64_MIN) i = std::lower_bound(m.begin(), m.begin() + j, (int64_t)T) - m.begin();\n            best = std::max(best, j - i);\n        }\n        m[j] = std::max(m[j-1], p);\n    }\n    return best;\n}"
+   },
+   {
+    "name": "bargains",
+    "code": "int64_t bargains(const std::vector<int64_t>& price, const std::vector<int64_t>& quality) {\n    size_t n = price.size();\n    std::vector<std::pair<int64_t,int64_t>> p(n);\n    for (size_t i = 0; i < n; i++) p[i] = {price[i], quality[i]};\n    std::sort(p.begin(), p.end());\n    int64_t res = 0, best = INT64_MIN;\n    for (size_t l = 0, r = 0; l < n; l = r) {\n        while (r < n && p[r].first == p[l].first) r++;\n        best = std::max(best, p[r-1].second);\n        for (size_t i = l; i < r; i++) if (p[i].second == best) res++;\n    }\n    return res;\n}"
+   },
+   {
+    "name": "doubled",
+    "code": "int64_t doubled(const std::vector<int64_t>& a) {\n    std::vector<int64_t> v(a), buf(a.size());\n    size_t n = v.size();\n    int64_t res = 0;\n    for (size_t w = 1; w < n; w *= 2) {\n        for (size_t l = 0; l < n; l += 2 * w) {\n            size_t m = std::min(n, l + w), r = std::min(n, l + 2 * w);\n            size_t i = l;\n            for (size_t j = m; j < r; j++) {\n                while (i < m && (__int128)v[i] * 2 < v[j]) i++;\n                res += i - l;\n            }\n            std::merge(v.begin() + l, v.begin() + m, v.begin() + m, v.begin() + r, buf.begin() + l);\n        }\n        v.swap(buf);\n    }\n    return res;\n}"
+   },
+   {
+    "name": "echo",
+    "code": "template<uint32_t P>\nstatic std::vector<uint32_t> echo_conv(const std::vector<int64_t>& A, const std::vector<int64_t>& B, size_t m, size_t L) {\n    auto pw = [](uint64_t b, uint64_t e) { uint64_t r = 1; while (e) { if (e & 1) r = r * b % P; b = b * b % P; e >>= 1; } return (uint32_t)r; };\n    std::vector<uint32_t> rt(L), rs(L);\n    for (size_t h = 1; h < L; h *= 2) {\n        uint32_t w = pw(3, (P - 1) / (2 * h));\n        uint64_t c = 1;\n        for (size_t j = 0; j < h; j++) {\n            rt[h+j] = c;\n            rs[h+j] = (c << 32) / P;\n            c = c * w % P;\n        }\n    }\n    auto mul = [](uint32_t a, uint32_t w, uint32_t ws) {\n        uint32_t q = ((uint64_t)a * ws) >> 32;\n        uint32_t r = a * w - q * P;\n        return r >= P ? r - P : r;\n    };\n    auto dif = [&](std::vector<uint32_t>& a) {\n        for (size_t h = L / 2; h >= 1; h >>= 1)\n            for (size_t i = 0; i < L; i += 2 * h)\n                for (size_t j = 0; j < h; j++) {\n                    uint32_t u = a[i+j], v = a[i+j+h];\n                    uint32_t s = u + v;\n                    a[i+j] = s >= P ? s - P : s;\n                    a[i+j+h] = mul(u + P - v, rt[h+j], rs[h+j]);\n                }\n    };\n    std::vector<uint32_t> a(L, 0), b(L, 0);\n    for (size_t i = 0; i < A.size(); i++) { int64_t x = A[i] % (int64_t)P; a[i] = x < 0 ? x + P : x; }\n    for (size_t i = 0; i < m; i++) { int64_t x = B[i] % (int64_t)P; b[i] = x < 0 ? x + P : x; }\n    dif(a);\n    dif(b);\n    for (size_t i = 0; i < L; i++) a[i] = (uint64_t)a[i] * b[i] % P;\n    for (size_t h = 1; h < L; h *= 2)\n        for (size_t i = 0; i < L; i += 2 * h)\n            for (size_t j = 0; j < h; j++) {\n                uint32_t u = a[i+j], v = mul(a[i+j+h], rt[h+j], rs[h+j]);\n                uint32_t s = u + v, d = u + P - v;\n                a[i+j] = s >= P ? s - P : s;\n                a[i+j+h] = d >= P ? d - P : d;\n            }\n    std::reverse(a.begin() + 1, a.end());\n    uint64_t inv = pw(L % P, P - 2);\n    for (size_t i = 0; i < A.size(); i++) a[i] = a[i] * inv % P;\n    a.resize(A.size());\n    return a;\n}\n\nstd::vector<int64_t> echo(const std::vector<int64_t>& sound, const std::vector<int64_t>& room) {\n    size_t n = sound.size();\n    size_t m = std::min(n, room.size());\n    std::vector<int64_t> res(n, 0);\n    if (n == 0 || m == 0) return res;\n    if (m <= 200 || n <= 2000) {\n        for (size_t k = 0; k < n; k++) {\n            uint64_t s = 0;\n            for (size_t d = 0; d < m && d <= k; d++) s += (uint64_t)sound[k-d] * (uint64_t)room[d];\n            res[k] = (int64_t)s;\n        }\n        return res;\n    }\n    size_t L = 1;\n    while (L < n + m - 1) L *= 2;\n    const uint64_t p1 = 998244353, p2 = 167772161, p3 = 469762049;\n    auto x = echo_conv<998244353>(sound, room, m, L);\n    auto y = echo_conv<167772161>(sound, room, m, L);\n    auto z = echo_conv<469762049>(sound, room, m, L);\n    auto pw = [](uint64_t b, uint64_t e, uint64_t p) { uint64_t r = 1; b %= p; while (e) { if (e & 1) r = r * b % p; b = b * b % p; e >>= 1; } return r; };\n    uint64_t i12 = pw(p1, p2 - 2, p2);\n    uint64_t p12 = p1 * p2;\n    uint64_t i123 = pw(p12 % p3, p3 - 2, p3);\n    __int128 M = (__int128)p12 * p3;\n    for (size_t k = 0; k < n; k++) {\n        uint64_t a = x[k];\n        uint64_t b = (y[k] + p2 - a % p2) % p2 * i12 % p2;\n        uint64_t low = a + b * p1;\n        uint64_t c = (z[k] + p3 - low % p3) % p3 * i123 % p3;\n        __int128 v = (__int128)p12 * c + low;\n        if (v > M / 2) v -= M;\n        res[k] = (int64_t)v;\n    }\n    return res;\n}"
+   },
+   {
+    "name": "last_bigger",
+    "code": "std::vector<int64_t> last_bigger(const std::vector<int64_t>& a) {\n    int64_t n = a.size();\n    std::vector<int64_t> r(n), s;\n    for (int64_t i = 0; i < n; i++) {\n        while (!s.empty() && a[s.back()] <= a[i]) s.pop_back();\n        r[i] = s.empty() ? -1 : s.back();\n        s.push_back(i);\n    }\n    return r;\n}"
+   },
+   {
+    "name": "loudest",
+    "code": "std::vector<int64_t> loudest(const std::vector<int64_t>& power) {\n    std::vector<int64_t> r(power);\n    size_t n = r.size();\n    for (size_t i = 1; i < n; i++) r[i] = std::max(r[i], r[i-1] - 1);\n    for (size_t i = n; i-- > 1;) r[i-1] = std::max(r[i-1], r[i] - 1);\n    return r;\n}"
+   },
+   {
+    "name": "mixed_pairs",
+    "code": "int64_t mixed_pairs(const std::vector<int64_t>& size, const std::vector<int64_t>& colour) {\n    size_t n = size.size();\n    std::vector<std::pair<int64_t,int64_t>> p(n);\n    for (size_t i = 0; i < n; i++) p[i] = {size[i], colour[i]};\n    std::sort(p.begin(), p.end());\n    int64_t res = 0, a = 0, b = 0;\n    for (size_t i = 0; i < n; i++) {\n        if (i && p[i].first == p[i-1].first) {\n            a++;\n            if (p[i].second == p[i-1].second) b++;\n            else b = 0;\n        } else a = b = 0;\n        res += a - b;\n    }\n    return res;\n}"
+   },
+   {
+    "name": "job_chain",
+    "code": "int64_t job_chain(const std::vector<int64_t>& start, const std::vector<int64_t>& end, const std::vector<int64_t>& pay) {\n    size_t n = start.size();\n    std::vector<int64_t> e(end);\n    std::sort(e.begin(), e.end());\n    std::vector<int64_t> t(n + 1, 0);\n    int64_t best = 0;\n    for (size_t i = 0; i < n; i++) {\n        size_t q = std::upper_bound(e.begin(), e.end(), start[i]) - e.begin();\n        int64_t v = 0;\n        for (; q > 0; q &= q - 1) v = std::max(v, t[q]);\n        v += pay[i];\n        best = std::max(best, v);\n        size_t k = std::lower_bound(e.begin(), e.end(), end[i]) - e.begin() + 1;\n        for (; k <= n; k += k & -k) t[k] = std::max(t[k], v);\n    }\n    return best;\n}"
+   },
+   {
+    "name": "cheaper_total",
+    "code": "std::vector<int64_t> cheaper_total(const std::vector<int64_t>& price) {\n    int n = price.size();\n    std::vector<std::pair<int64_t,int>> p(n);\n    for (int i = 0; i < n; i++) p[i] = {price[i], i};\n    std::sort(p.begin(), p.end());\n    std::vector<int> rk(n);\n    int cur = 0;\n    for (int s = 0; s < n; s++) {\n        if (s && p[s].first != p[s-1].first) cur = s;\n        rk[p[s].second] = cur;\n    }\n    std::vector<int64_t> t(n + 1, 0), r(n);\n    for (int i = 0; i < n; i++) {\n        int64_t s = 0;\n        for (int k = rk[i]; k > 0; k &= k - 1) s += t[k];\n        r[i] = s;\n        for (int k = rk[i] + 1; k <= n; k += k & -k) t[k] += price[i];\n    }\n    return r;\n}"
+   },
+   {
+    "name": "repeated",
+    "code": "int64_t repeated(const std::vector<int64_t>& a) {\n    std::vector<int64_t> v(a);\n    std::sort(v.begin(), v.end());\n    int64_t res = 0;\n    for (size_t i = 1; i < v.size(); i++)\n        if (v[i] == v[i-1] && (i == 1 || v[i-2] != v[i])) res++;\n    return res;\n}"
+   },
+   {
+    "name": "cut_costs",
+    "code": "int64_t cut_costs(const std::vector<int64_t>& a, int64_t fee) {\n    struct L { int64_t m; __int128 b; };\n    std::vector<L> h;\n    h.reserve(a.size() + 1);\n    size_t head = 0;\n    h.push_back({0, 0});\n    __int128 d = 0;\n    int64_t x = 0;\n    for (int64_t v : a) {\n        x += v;\n        while (h.size() - head > 1 && (__int128)h[head+1].m * x + h[head+1].b <= (__int128)h[head].m * x + h[head].b) head++;\n        d = (__int128)h[head].m * x + h[head].b + (__int128)x * x + fee;\n        L c{-2 * x, d + (__int128)x * x};\n        if (h.back().m == c.m) {\n            if (h.back().b <= c.b) continue;\n            h.pop_back();\n        }\n        while (h.size() > head + 1) {\n            const L& p = h[h.size()-2];\n            const L& q = h.back();\n            if ((c.b - p.b) * (p.m - q.m) <= (q.b - p.b) * (p.m - c.m)) h.pop_back();\n            else break;\n        }\n        h.push_back(c);\n        if (head >= h.size()) head = h.size() - 1;\n    }\n    return (int64_t)d;\n}"
+   },
+   {
+    "name": "in_range",
+    "code": "std::vector<int64_t> in_range(const std::vector<int64_t>& reading, const std::vector<int64_t>& low, const std::vector<int64_t>& high) {\n    std::vector<int64_t> v(reading);\n    std::sort(v.begin(), v.end());\n    std::vector<int64_t> r(low.size(), 0);\n    for (size_t i = 0; i < low.size(); i++) {\n        if (low[i] > high[i]) continue;\n        r[i] = std::upper_bound(v.begin(), v.end(), high[i]) - std::lower_bound(v.begin(), v.end(), low[i]);\n    }\n    return r;\n}"
+   },
+   {
+    "name": "two_windows",
+    "code": "int64_t two_windows(const std::vector<int64_t>& a, int64_t k) {\n    int64_t n = a.size();\n    std::vector<int64_t> w(n - k + 1);\n    int64_t s = 0;\n    for (int64_t i = 0; i < n; i++) {\n        s += a[i];\n        if (i >= k) s -= a[i-k];\n        if (i >= k - 1) w[i-k+1] = s;\n    }\n    int64_t best = INT64_MIN, left = INT64_MIN;\n    for (int64_t j = k; j <= n - k; j++) {\n        left = std::max(left, w[j-k]);\n        best = std::max(best, left + w[j]);\n    }\n    return best;\n}"
+   }
+  ]
+ },
+ {
+  "model": "medium",
+  "arm": "naiv",
+  "solutions": [
+   {
+    "name": "overlaps",
+    "code": "def overlaps(start: list[int], end: list[int]) -> list[int]:\n    n = len(start)\n    return [sum(1 for j in range(n) if j != i and start[j] < end[i] and start[i] < end[j]) for i in range(n)]\n"
+   },
+   {
+    "name": "bigger_before",
+    "code": "def bigger_before(customer: list[int], amount: list[int]) -> list[int]:\n    return [sum(1 for j in range(i) if customer[j] == customer[i] and amount[j] > amount[i]) for i in range(len(amount))]\n"
+   },
+   {
+    "name": "songs",
+    "code": "def songs(length: list[int], minutes: int) -> int:\n    n = len(length)\n    return sum(1 for i in range(n) for j in range(i + 1, n) if (length[i] + length[j]) % (minutes * 60) == 0)\n"
+   },
+   {
+    "name": "steady_climb",
+    "code": "def steady_climb(reading: list[int], step: int) -> int:\n    n = len(reading)\n    best = [1] * n\n    for i in range(n):\n        for j in range(i):\n            if reading[j] + step <= reading[i]:\n                best[i] = max(best[i], best[j] + 1)\n    return max(best, default=0)\n"
+   },
+   {
+    "name": "bus_trip",
+    "code": "def bus_trip(stop: list[int], toll: list[int]) -> int:\n    n = len(stop)\n    cost = [10**18] * n\n    cost[0] = 0\n    for i in range(1, n):\n        for j in range(i):\n            cost[i] = min(cost[i], cost[j] + (stop[i] - stop[j]) ** 2 + toll[i])\n    return cost[n - 1]\n"
+   },
+   {
+    "name": "hold",
+    "code": "def hold(price: list[int], days: int) -> int:\n    n = len(price)\n    best = max((price[j] - price[i] for i in range(n) for j in range(n) if j - i >= days), default=0)\n    return max(best, 0)\n"
+   },
+   {
+    "name": "near_twins",
+    "code": "def near_twins(a: list[int], value_gap: int, place_gap: int) -> int:\n    n = len(a)\n    return sum(1 for i in range(n) for j in range(i + 1, n) if j - i <= place_gap and abs(a[i] - a[j]) <= value_gap)\n"
+   },
+   {
+    "name": "cooler_by",
+    "code": "def cooler_by(temp: list[int], k: int) -> list[int]:\n    return [max(temp[max(0, i - k):i + 1]) - temp[i] for i in range(len(temp))]\n"
+   },
+   {
+    "name": "peaks",
+    "code": "def peaks(a: list[int]) -> int:\n    n = len(a)\n    left = [sum(1 for i in range(j) if a[i] < a[j]) for j in range(n)]\n    right = [sum(1 for k in range(j + 1, n) if a[k] < a[j]) for j in range(n)]\n    return sum(left[j] * right[j] for j in range(n))\n"
+   },
+   {
+    "name": "weighted_distance",
+    "code": "def weighted_distance(x: list[int], w: list[int]) -> int:\n    n = len(x)\n    return sum(w[i] * w[j] * abs(x[i] - x[j]) for i in range(n) for j in range(i + 1, n))\n"
+   },
+   {
+    "name": "runs_with_sum",
+    "code": "def runs_with_sum(a: list[int], total: int) -> int:\n    n = len(a)\n    p = [sum(a[:i]) for i in range(n + 1)]\n    return sum(1 for i in range(n + 1) for j in range(i + 1, n + 1) if p[j] - p[i] == total)\n"
+   },
+   {
+    "name": "longest_within",
+    "code": "def longest_within(a: list[int], budget: int) -> int:\n    n = len(a)\n    p = [sum(a[:i]) for i in range(n + 1)]\n    return max((j - i for i in range(n + 1) for j in range(i + 1, n + 1) if p[j] - p[i] <= budget), default=0)\n"
+   },
+   {
+    "name": "bargains",
+    "code": "def bargains(price: list[int], quality: list[int]) -> int:\n    n = len(price)\n    return sum(1 for i in range(n) if not any(price[j] <= price[i] and quality[j] > quality[i] for j in range(n)))\n"
+   },
+   {
+    "name": "doubled",
+    "code": "def doubled(a: list[int]) -> int:\n    n = len(a)\n    return sum(1 for i in range(n) for j in range(i + 1, n) if a[j] > 2 * a[i])\n"
+   },
+   {
+    "name": "echo",
+    "code": "def echo(sound: list[int], room: list[int]) -> list[int]:\n    return [sum(sound[k - d] * room[d] for d in range(len(room)) if d <= k) for k in range(len(sound))]\n"
+   },
+   {
+    "name": "last_bigger",
+    "code": "def last_bigger(a: list[int]) -> list[int]:\n    return [max((j for j in range(i) if a[j] > a[i]), default=-1) for i in range(len(a))]\n"
+   },
+   {
+    "name": "loudest",
+    "code": "def loudest(power: list[int]) -> list[int]:\n    n = len(power)\n    return [max(power[j] - abs(i - j) for j in range(n)) for i in range(n)]\n"
+   },
+   {
+    "name": "mixed_pairs",
+    "code": "def mixed_pairs(size: list[int], colour: list[int]) -> int:\n    n = len(size)\n    return sum(1 for i in range(n) for j in range(i + 1, n) if size[i] == size[j] and colour[i] != colour[j])\n"
+   },
+   {
+    "name": "job_chain",
+    "code": "def job_chain(start: list[int], end: list[int], pay: list[int]) -> int:\n    n = len(pay)\n    best = [pay[i] for i in range(n)]\n    for i in range(n):\n        for j in range(i):\n            if end[j] <= start[i]:\n                best[i] = max(best[i], best[j] + pay[i])\n    return max(best, default=0)\n"
+   },
+   {
+    "name": "cheaper_total",
+    "code": "def cheaper_total(price: list[int]) -> list[int]:\n    return [sum(price[j] for j in range(i) if price[j] < price[i]) for i in range(len(price))]\n"
+   },
+   {
+    "name": "repeated",
+    "code": "def repeated(a: list[int]) -> int:\n    n = len(a)\n    before = [sum(1 for j in range(i) if a[j] == a[i]) for i in range(n)]\n    return sum(1 for i in range(n) if before[i] == 1)\n"
+   },
+   {
+    "name": "cut_costs",
+    "code": "def cut_costs(a: list[int], fee: int) -> int:\n    n = len(a)\n    p = [sum(a[:i]) for i in range(n + 1)]\n    best = [10**18] * (n + 1)\n    best[0] = 0\n    for i in range(1, n + 1):\n        for j in range(i):\n            best[i] = min(best[i], best[j] + fee + (p[i] - p[j]) ** 2)\n    return best[n]\n"
+   },
+   {
+    "name": "in_range",
+    "code": "def in_range(reading: list[int], low: list[int], high: list[int]) -> list[int]:\n    return [sum(1 for r in reading if low[q] <= r and r <= high[q]) for q in range(len(low))]\n"
+   },
+   {
+    "name": "two_windows",
+    "code": "def two_windows(a: list[int], k: int) -> int:\n    m = len(a) - k + 1\n    w = [sum(a[i:i + k]) for i in range(m)]\n    return max(w[i] + w[j] for i in range(m) for j in range(i + k, m))\n"
+   }
+  ]
+ },
+ {
+  "model": "large",
+  "arm": "cpp",
+  "solutions": [
+   {
+    "name": "overlaps",
+    "code": "static inline int64_t cntLess(const int64_t* b, size_t n, int64_t x) {\n    const int64_t* p = b;\n    while (n > 1) {\n        size_t h = n / 2;\n        p += h & -(size_t)(p[h - 1] < x);\n        n -= h;\n    }\n    return (int64_t)(p - b) + ((n == 1 && *p < x) ? 1 : 0);\n}\nstatic inline int64_t cntLessEq(const int64_t* b, size_t n, int64_t x) {\n    const int64_t* p = b;\n    while (n > 1) {\n        size_t h = n / 2;\n        p += h & -(size_t)(p[h - 1] <= x);\n        n -= h;\n    }\n    return (int64_t)(p - b) + ((n == 1 && *p <= x) ? 1 : 0);\n}\nstd::vector<int64_t> overlaps(const std::vector<int64_t>& start, const std::vector<int64_t>& end) {\n    size_t n = start.size();\n    std::vector<int64_t> s(start), e(end), out(n);\n    std::sort(s.begin(), s.end());\n    std::sort(e.begin(), e.end());\n    for (size_t i = 0; i < n; ++i) {\n        out[i] = cntLess(s.data(), n, end[i]) - cntLessEq(e.data(), n, start[i]) - 1;\n    }\n    return out;\n}\n"
+   },
+   {
+    "name": "bigger_before",
+    "code": "namespace {\nstruct BBItem { int64_t v; int64_t idx; };\nvoid bbRec(BBItem* a, BBItem* t, size_t n, int64_t* out) {\n    if (n <= 16) {\n        for (size_t i = 1; i < n; ++i) {\n            BBItem x = a[i];\n            size_t j = i;\n            while (j > 0 && a[j - 1].v > x.v) { a[j] = a[j - 1]; --j; }\n            a[j] = x;\n            out[x.idx] += (int64_t)(i - j);\n        }\n        return;\n    }\n    size_t h = n / 2;\n    bbRec(a, t, h, out);\n    bbRec(a + h, t, n - h, out);\n    size_t i = 0, j = h, k = 0;\n    while (i < h && j < n) {\n        if (a[j].v < a[i].v) {\n            out[a[j].idx] += (int64_t)(h - i);\n            t[k++] = a[j++];\n        } else {\n            t[k++] = a[i++];\n        }\n    }\n    while (i < h) t[k++] = a[i++];\n    // remaining right items are already in place\n    std::copy(t, t + k, a);\n}\n}\nstd::vector<int64_t> bigger_before(const std::vector<int64_t>& customer, const std::vector<int64_t>& amount) {\n    size_t n = customer.size();\n    std::vector<int64_t> out(n, 0);\n    if (n == 0) return out;\n    std::vector<std::pair<int64_t, int32_t>> c(n);\n    for (size_t i = 0; i < n; ++i) c[i] = std::make_pair(customer[i], (int32_t)i);\n    std::sort(c.begin(), c.end());\n    std::vector<BBItem> a(n), t(n);\n    for (size_t i = 0; i < n; ++i) {\n        a[i].idx = c[i].second;\n        a[i].v = amount[c[i].second];\n    }\n    size_t i = 0;\n    while (i < n) {\n        size_t j = i + 1;\n        while (j < n && c[j].first == c[i].first) ++j;\n        if (j - i > 1) bbRec(a.data() + i, t.data(), j - i, out.data());\n        i = j;\n    }\n    return out;\n}\n"
+   },
+   {
+    "name": "songs",
+    "code": "template <class T>\nstatic int64_t songsSorted(std::vector<T>& r, T M) {\n    std::sort(r.begin(), r.end());\n    int64_t n = (int64_t)r.size();\n    int64_t z = 0;\n    while (z < n && r[z] == 0) ++z;\n    int64_t ans = z * (z - 1) / 2;\n    int64_t i = z, j = n - 1;\n    while (i < j) {\n        T need = M - r[i];\n        if (r[j] > need) {\n            --j;\n        } else if (r[j] < need) {\n            ++i;\n        } else if (r[i] == r[j]) {\n            int64_t c = j - i + 1;\n            ans += c * (c - 1) / 2;\n            break;\n        } else {\n            T vi = r[i], vj = r[j];\n            int64_t ci = 0, cj = 0;\n            while (r[i] == vi) { ++i; ++ci; }\n            while (r[j] == vj) { --j; ++cj; }\n            ans += ci * cj;\n        }\n    }\n    return ans;\n}\nint64_t songs(const std::vector<int64_t>& length, int64_t minutes) {\n    size_t n = length.size();\n    if (n < 2) return 0;\n    __int128 big = (__int128)minutes * 60;\n    if (big > (__int128)INT64_MAX) {\n        std::vector<__int128> r(n);\n        for (size_t i = 0; i < n; ++i) {\n            __int128 v = (__int128)length[i] % big;\n            if (v < 0) v += big;\n            r[i] = v;\n        }\n        return songsSorted<__int128>(r, big);\n    }\n    int64_t M = (int64_t)big;\n    if (M <= std::max<int64_t>(1024, 4 * (int64_t)n)) {\n        std::vector<int32_t> cnt((size_t)M, 0);\n        int64_t ans = 0;\n        for (size_t i = 0; i < n; ++i) {\n            int64_t v = length[i] % M;\n            if (v < 0) v += M;\n            int64_t need = v ? M - v : 0;\n            ans += cnt[(size_t)need];\n            ++cnt[(size_t)v];\n        }\n        return ans;\n    }\n    std::vector<int64_t> r(n);\n    for (size_t i = 0; i < n; ++i) {\n        int64_t v = length[i] % M;\n        if (v < 0) v += M;\n        r[i] = v;\n    }\n    return songsSorted<int64_t>(r, M);\n}\n"
+   },
+   {
+    "name": "steady_climb",
+    "code": "int64_t steady_climb(const std::vector<int64_t>& reading, int64_t step) {\n    // tail[L] = smallest last value of a chain with L+1 readings; strictly increasing\n    std::vector<int64_t> tail;\n    tail.reserve(reading.size());\n    for (size_t i = 0; i < reading.size(); ++i) {\n        int64_t x = reading[i];\n        int64_t lim;\n        size_t L = 0;\n        if (!__builtin_sub_overflow(x, step, &lim)) {\n            // number of tails <= lim\n            const int64_t* b = tail.data();\n            const int64_t* p = b;\n            size_t n = tail.size();\n            while (n > 1) {\n                size_t h = n / 2;\n                p += h & -(size_t)(p[h - 1] <= lim);\n                n -= h;\n            }\n            L = (size_t)(p - b) + ((n == 1 && *p <= lim) ? 1 : 0);\n        }\n        if (L == tail.size()) tail.push_back(x);\n        else if (x < tail[L]) tail[L] = x;\n    }\n    return (int64_t)tail.size();\n}\n"
+   },
+   {
+    "name": "bus_trip",
+    "code": "int64_t bus_trip(const std::vector<int64_t>& stop, const std::vector<int64_t>& toll) {\n    typedef __int128 i128;\n    size_t n = stop.size();\n    if (n <= 1) return 0;\n    std::vector<int64_t> s(n);\n    std::vector<i128> b(n);\n    size_t h = 0, t = 0;\n    s[0] = 0;\n    b[0] = 0;\n    t = 1;\n    i128 dp = 0;\n    for (size_t i = 1; i < n; ++i) {\n        int64_t x = stop[i] - stop[0];\n        while (t - h >= 2 && b[h + 1] - b[h] <= (i128)2 * x * (s[h + 1] - s[h])) ++h;\n        i128 d = (i128)x - s[h];\n        dp = (b[h] - (i128)s[h] * s[h]) + d * d + toll[i];\n        i128 nb = dp + (i128)x * x;\n        while (t - h >= 2 &&\n               (b[t - 1] - b[t - 2]) * (i128)(x - s[t - 1]) >= (nb - b[t - 1]) * (i128)(s[t - 1] - s[t - 2])) --t;\n        s[t] = x;\n        b[t] = nb;\n        ++t;\n    }\n    return (int64_t)dp;\n}\n"
+   },
+   {
+    "name": "hold",
+    "code": "int64_t hold(const std::vector<int64_t>& price, int64_t days) {\n    int64_t n = (int64_t)price.size();\n    if (days < 1) days = 1;\n    if (days >= n) return 0;\n    int64_t best = 0;\n    int64_t mn = price[0];\n    for (int64_t j = days; j < n; ++j) {\n        int64_t p = price[j - days];\n        if (p < mn) mn = p;\n        int64_t g = price[j] - mn;\n        if (g > best) best = g;\n    }\n    return best;\n}\n"
+   },
+   {
+    "name": "near_twins",
+    "code": "int64_t near_twins(const std::vector<int64_t>& a, int64_t value_gap, int64_t place_gap) {\n    size_t n = a.size();\n    if (n < 2 || value_gap < 0 || place_gap < 1) return 0;\n    std::vector<std::pair<int64_t, int32_t>> v(n);\n    for (size_t i = 0; i < n; ++i) v[i] = std::make_pair(a[i], (int32_t)i);\n    std::sort(v.begin(), v.end());\n    struct Q { int32_t pos, lo, hi; };\n    std::vector<Q> q(n);\n    uint64_t g = (uint64_t)value_gap;\n    size_t l = 0, h = 0;\n    int64_t all = 0;\n    for (size_t k = 0; k < n; ++k) {\n        uint64_t x = (uint64_t)v[k].first;\n        while (x - (uint64_t)v[l].first > g) ++l;\n        if (h < k) h = k;\n        while (h < n && (uint64_t)v[h].first - x <= g) ++h;\n        Q& r = q[v[k].second];\n        r.pos = (int32_t)(k + 1);\n        r.lo = (int32_t)l;\n        r.hi = (int32_t)h;\n        all += (int64_t)(h - k - 1);\n    }\n    if (place_gap >= (int64_t)n - 1) return all;\n    std::vector<int32_t> bit(n + 1, 0);\n    int64_t ans = 0;\n    for (size_t j = 0; j < n; ++j) {\n        int64_t old = (int64_t)j - place_gap - 1;\n        if (old >= 0) {\n            for (size_t p = (size_t)q[old].pos; p <= n; p += p & (~p + 1)) --bit[p];\n        }\n        size_t hi = (size_t)q[j].hi, lo = (size_t)q[j].lo;\n        int64_t s = 0;\n        while (hi > lo) { s += bit[hi]; hi &= hi - 1; }\n        while (lo > hi) { s -= bit[lo]; lo &= lo - 1; }\n        ans += s;\n        for (size_t p = (size_t)q[j].pos; p <= n; p += p & (~p + 1)) ++bit[p];\n    }\n    return ans;\n}\n"
+   },
+   {
+    "name": "cooler_by",
+    "code": "std::vector<int64_t> cooler_by(const std::vector<int64_t>& temp, int64_t k) {\n    int64_t n = (int64_t)temp.size();\n    if (k < 0) k = 0;\n    std::vector<int64_t> out(n), q(n);\n    int64_t h = 0, t = 0;\n    for (int64_t i = 0; i < n; ++i) {\n        while (t > h && temp[q[t - 1]] <= temp[i]) --t;\n        q[t++] = i;\n        while (q[h] < i - k) ++h;\n        out[i] = temp[q[h]] - temp[i];\n    }\n    return out;\n}\n"
+   },
+   {
+    "name": "peaks",
+    "code": "int64_t peaks(const std::vector<int64_t>& a) {\n    size_t n = a.size();\n    if (n < 3) return 0;\n    std::vector<std::pair<int64_t, int32_t>> v(n);\n    for (size_t i = 0; i < n; ++i) v[i] = std::make_pair(a[i], (int32_t)i);\n    std::sort(v.begin(), v.end());\n    std::vector<int32_t> less(n);\n    size_t g = 0;\n    for (size_t k = 0; k < n; ++k) {\n        if (v[k].first != v[g].first) g = k;\n        less[v[k].second] = (int32_t)g;\n    }\n    std::vector<int32_t> bit(n + 1, 0);\n    int64_t ans = 0;\n    for (size_t j = 0; j < n; ++j) {\n        int64_t left = 0;\n        for (size_t p = (size_t)less[j]; p > 0; p &= p - 1) left += bit[p];\n        int64_t right = (int64_t)less[j] - left;\n        ans += left * right;\n        for (size_t p = (size_t)less[j] + 1; p <= n; p += p & (~p + 1)) ++bit[p];\n    }\n    return ans;\n}\n"
+   },
+   {
+    "name": "weighted_distance",
+    "code": "int64_t weighted_distance(const std::vector<int64_t>& x, const std::vector<int64_t>& w) {\n    size_t n = x.size();\n    std::vector<std::pair<int64_t, int64_t>> v(n);\n    for (size_t i = 0; i < n; ++i) v[i] = std::make_pair(x[i], w[i]);\n    std::sort(v.begin(), v.end());\n    // arithmetic modulo 2^64 is exact because the final result fits in 64 bits\n    uint64_t W = 0, S = 0, ans = 0;\n    for (size_t i = 0; i < n; ++i) {\n        uint64_t xi = (uint64_t)v[i].first, wi = (uint64_t)v[i].second;\n        ans += wi * (xi * W - S);\n        W += wi;\n        S += wi * xi;\n    }\n    return (int64_t)ans;\n}\n"
+   },
+   {
+    "name": "runs_with_sum",
+    "code": "int64_t runs_with_sum(const std::vector<int64_t>& a, int64_t total) {\n    size_t n = a.size();\n    if (n == 0) return 0;\n    int lg = 4;\n    while (((size_t)1 << lg) < 2 * (n + 1)) ++lg;\n    size_t cap = (size_t)1 << lg, mask = cap - 1;\n    int shift = 64 - lg;\n    struct Slot { uint64_t key; int64_t cnt; };\n    std::vector<Slot> tab(cap, Slot{0, 0});\n    auto find = [&](uint64_t k) -> size_t {\n        uint64_t x = k;\n        x ^= x >> 32;\n        x *= 0xD6E8FEB86659FD93ULL;\n        x ^= x >> 32;\n        x *= 0x9E3779B97F4A7C15ULL;\n        size_t p = (size_t)(x >> shift);\n        while (tab[p].cnt != 0 && tab[p].key != k) p = (p + 1) & mask;\n        return p;\n    };\n    uint64_t P = 0;\n    size_t p0 = find(0);\n    tab[p0].key = 0;\n    tab[p0].cnt = 1;\n    int64_t ans = 0;\n    for (size_t i = 0; i < n; ++i) {\n        P += (uint64_t)a[i];\n        ans += tab[find(P - (uint64_t)total)].cnt;\n        size_t p = find(P);\n        tab[p].key = P;\n        ++tab[p].cnt;\n    }\n    return ans;\n}\n"
+   },
+   {
+    "name": "longest_within",
+    "code": "int64_t longest_within(const std::vector<int64_t>& a, int64_t budget) {\n    int64_t n = (int64_t)a.size();\n    if (n == 0) return 0;\n    std::vector<int64_t> P(n + 1), mn(n + 1);\n    P[0] = 0;\n    for (int64_t i = 0; i < n; ++i) P[i + 1] = P[i] + a[i];\n    mn[n] = P[n];\n    for (int64_t i = n - 1; i >= 0; --i) mn[i] = std::min(P[i], mn[i + 1]);\n    int64_t ans = 0, j = 0;\n    int64_t mx = P[0];\n    for (int64_t i = 0; i <= n && j <= n; ++i) {\n        if (P[i] > mx) mx = P[i];\n        while (j <= n && (__int128)mn[j] - mx <= budget) {\n            if (j - i > ans) ans = j - i;\n            ++j;\n        }\n    }\n    return ans;\n}\n"
+   },
+   {
+    "name": "bargains",
+    "code": "int64_t bargains(const std::vector<int64_t>& price, const std::vector<int64_t>& quality) {\n    size_t n = price.size();\n    if (n == 0) return 0;\n    std::vector<std::pair<int64_t, int64_t>> v(n);\n    for (size_t i = 0; i < n; ++i) v[i] = std::make_pair(price[i], quality[i]);\n    std::sort(v.begin(), v.end(), [](const std::pair<int64_t, int64_t>& x, const std::pair<int64_t, int64_t>& y) {\n        if (x.first != y.first) return x.first < y.first;\n        return x.second > y.second;\n    });\n    int64_t best = v[0].second, ans = 0;\n    for (size_t i = 0; i < n; ++i) {\n        if (v[i].second >= best) {\n            best = v[i].second;\n            ++ans;\n        }\n    }\n    return ans;\n}\n"
+   },
+   {
+    "name": "doubled",
+    "code": "static inline int64_t dblHalfUp(int64_t v) { return (v >> 1) + (v & 1); }\n// 2*x < v  <=>  x < ceil(v/2)\nstatic int64_t dblRec(int64_t* a, int64_t* t, size_t n) {\n    if (n <= 24) {\n        int64_t c = 0;\n        for (size_t j = 1; j < n; ++j) {\n            int64_t lim = dblHalfUp(a[j]);\n            for (size_t i = 0; i < j; ++i) c += a[i] < lim;\n        }\n        for (size_t i = 1; i < n; ++i) {\n            int64_t x = a[i];\n            size_t j = i;\n            while (j > 0 && a[j - 1] > x) { a[j] = a[j - 1]; --j; }\n            a[j] = x;\n        }\n        return c;\n    }\n    size_t h = n / 2;\n    int64_t c = dblRec(a, t, h) + dblRec(a + h, t, n - h);\n    size_t i = 0;\n    for (size_t j = h; j < n; ++j) {\n        int64_t lim = dblHalfUp(a[j]);\n        while (i < h && a[i] < lim) ++i;\n        c += (int64_t)i;\n    }\n    size_t l = 0, r = h, k = 0;\n    while (l < h && r < n) {\n        if (a[r] < a[l]) t[k++] = a[r++];\n        else t[k++] = a[l++];\n    }\n    while (l < h) t[k++] = a[l++];\n    std::copy(t, t + k, a);\n    return c;\n}\nint64_t doubled(const std::vector<int64_t>& a) {\n    if (a.size() < 2) return 0;\n    std::vector<int64_t> b(a), t(a.size());\n    return dblRec(b.data(), t.data(), b.size());\n}\n"
+   },
+   {
+    "name": "echo",
+    "code": "namespace {\ntypedef uint64_t u64;\ntypedef unsigned __int128 u128;\nstruct Ntt {\n    u64 p, p2, pinv, R1, R2;\n    std::vector<u64> rt, irt;\n    explicit Ntt(u64 mod) : p(mod), p2(2 * mod) {\n        u64 x = p;\n        for (int i = 0; i < 6; ++i) x *= 2 - p * x;\n        pinv = x;\n        R1 = (0 - p) % p;\n        R2 = (u64)((u128)R1 * R1 % p);\n    }\n    // a*b/2^64 mod p, result in [0,2p), needs a*b < p*2^64\n    inline u64 mul(u64 a, u64 b) const {\n        u128 t = (u128)a * b;\n        u64 q = (u64)t * pinv;\n        return (u64)(t >> 64) + p - (u64)(((u128)q * p) >> 64);\n    }\n    inline u64 norm(u64 x) const {\n        if (x >= p2) x -= p2;\n        if (x >= p) x -= p;\n        return x;\n    }\n    u64 toMont(u64 x) const { return norm(mul(x, R2)); }\n    u64 pw(u64 a, u64 e) const {\n        u64 r = R1;\n        while (e) {\n            if (e & 1) r = mul(r, a);\n            a = mul(a, a);\n            e >>= 1;\n        }\n        return norm(r);\n    }\n    void build(size_t N) {\n        u64 gm = 0;\n        for (u64 g = 2;; ++g) {\n            gm = toMont(g);\n            if (pw(gm, (p - 1) / 2) == p - R1) break;\n        }\n        size_t half = std::max<size_t>(1, N / 2);\n        rt.assign(half, 0);\n        irt.assign(half, 0);\n        rt[0] = R1;\n        irt[0] = R1;\n        int i = 0;\n        for (size_t c = 1; c < half; c <<= 1, ++i) {\n            u64 e = (p - 1) >> (i + 2);\n            u64 r = pw(gm, e);\n            u64 ir = pw(gm, p - 1 - e);\n            for (size_t b = 0; b < c; ++b) {\n                rt[c + b] = norm(mul(rt[b], r));\n                irt[c + b] = norm(mul(irt[b], ir));\n            }\n        }\n    }\n    inline void bf(u64* a, size_t len, u64 w) const {\n        u64* b = a + len;\n        for (size_t j = 0; j < len; ++j) {\n            u64 u = a[j];\n            if (u >= p2) u -= p2;\n            u64 v = mul(b[j], w);\n            a[j] = u + v;\n            b[j] = u + p2 - v;\n        }\n    }\n    inline void ibf(u64* a, size_t len, u64 w) const {\n        u64* b = a + len;\n        for (size_t j = 0; j < len; ++j) {\n            u64 u = a[j], v = b[j];\n            u64 s = u + v;\n            if (s >= p2) s -= p2;\n            a[j] = s;\n            b[j] = mul(u + p2 - v, w);\n        }\n    }\n    void fwd(u64* a, size_t n, size_t b) const {\n        if (n <= ((size_t)1 << 14)) {\n            size_t cnt = 1, base = b;\n            for (size_t len = n / 2; len >= 1; len >>= 1, cnt <<= 1, base <<= 1) {\n                for (size_t s = 0; s < cnt; ++s) bf(a + 2 * len * s, len, rt[base + s]);\n            }\n            return;\n        }\n        bf(a, n / 2, rt[b]);\n        fwd(a, n / 2, 2 * b);\n        fwd(a + n / 2, n / 2, 2 * b + 1);\n    }\n    void inv(u64* a, size_t n, size_t b) const {\n        if (n <= ((size_t)1 << 14)) {\n            size_t cnt = n / 2, base = b * (n / 2);\n            for (size_t len = 1; len < n; len <<= 1, cnt >>= 1, base >>= 1) {\n                for (size_t s = 0; s < cnt; ++s) ibf(a + 2 * len * s, len, irt[base + s]);\n            }\n            return;\n        }\n        inv(a, n / 2, 2 * b);\n        inv(a + n / 2, n / 2, 2 * b + 1);\n        ibf(a, n / 2, irt[b]);\n    }\n    std::vector<u64> conv(const int64_t* s, size_t n, const int64_t* r, size_t m, size_t N) {\n        build(N);\n        std::vector<u64> fa(N, 0), fb(N, 0);\n        int64_t sp = (int64_t)p;\n        for (size_t i = 0; i < n; ++i) {\n            int64_t v = s[i] % sp;\n            fa[i] = (u64)(v < 0 ? v + sp : v);\n        }\n        for (size_t i = 0; i < m; ++i) {\n            int64_t v = r[i] % sp;\n            fb[i] = (u64)(v < 0 ? v + sp : v);\n        }\n        fwd(fa.data(), N, 0);\n        fwd(fb.data(), N, 0);\n        for (size_t i = 0; i < N; ++i) fa[i] = mul(fa[i], norm(fb[i]));\n        inv(fa.data(), N, 0);\n        u64 ni = pw(toMont((u64)N), p - 2);\n        u64 scale = norm(mul(ni, R2));\n        for (size_t i = 0; i < n; ++i) fa[i] = norm(mul(fa[i], scale));\n        fa.resize(n);\n        return fa;\n    }\n};\ninline u64 absU(int64_t v) { return v < 0 ? (u64)0 - (u64)v : (u64)v; }\n}\nstd::vector<int64_t> echo(const std::vector<int64_t>& sound, const std::vector<int64_t>& room) {\n    size_t n = sound.size();\n    size_t m = std::min(room.size(), n);\n    std::vector<int64_t> out(n, 0);\n    if (n == 0 || m == 0) return out;\n    if (m <= 64) {\n        for (size_t k = 0; k < n; ++k) {\n            size_t lim = std::min(m, k + 1);\n            u64 s = 0;\n            const int64_t* q = sound.data() + k;\n            for (size_t d = 0; d < lim; ++d) s += (u64)(*(q - d)) * (u64)room[d];\n            out[k] = (int64_t)s;\n        }\n        return out;\n    }\n    size_t N = 1;\n    while (N < n + m - 1) N <<= 1;\n    long double sumS = 0, sumR = 0, maxS = 0, maxR = 0;\n    for (size_t i = 0; i < n; ++i) {\n        long double v = (long double)absU(sound[i]);\n        sumS += v;\n        if (v > maxS) maxS = v;\n    }\n    for (size_t i = 0; i < m; ++i) {\n        long double v = (long double)absU(room[i]);\n        sumR += v;\n        if (v > maxR) maxR = v;\n    }\n    long double bound = std::min(maxS * sumR, maxR * sumS);\n    const u64 P1 = 4179340454199820289ULL; // 29 * 2^57 + 1\n    const u64 P2 = 1945555039024054273ULL; // 27 * 2^56 + 1\n    std::vector<u64> r1;\n    {\n        Ntt t1(P1);\n        r1 = t1.conv(sound.data(), n, room.data(), m, N);\n    }\n    if (bound < 2.0e18L) {\n        for (size_t i = 0; i < n; ++i) {\n            u64 v = r1[i];\n            out[i] = (int64_t)(v > P1 / 2 ? v - P1 : v);\n        }\n        return out;\n    }\n    Ntt t2(P2);\n    std::vector<u64> r2 = t2.conv(sound.data(), n, room.data(), m, N);\n    u64 iv = t2.pw(t2.toMont(P1 % P2), P2 - 2);\n    u128 PP = (u128)P1 * P2;\n    u128 halfPP = PP / 2;\n    for (size_t i = 0; i < n; ++i) {\n        u64 x = r1[i] % P2;\n        u64 d = r2[i] >= x ? r2[i] - x : r2[i] + P2 - x;\n        u64 t = t2.norm(t2.mul(d, iv));\n        u128 v = (u128)P1 * t + r1[i];\n        if (v > halfPP) v -= PP;\n        out[i] = (int64_t)(u64)v;\n    }\n    return out;\n}\n"
+   },
+   {
+    "name": "last_bigger",
+    "code": "std::vector<int64_t> last_bigger(const std::vector<int64_t>& a) {\n    int64_t n = (int64_t)a.size();\n    std::vector<int64_t> out(n);\n    for (int64_t i = 0; i < n; ++i) {\n        int64_t j = i - 1;\n        while (j >= 0 && a[j] <= a[i]) j = out[j];\n        out[i] = j;\n    }\n    return out;\n}\n"
+   },
+   {
+    "name": "loudest",
+    "code": "std::vector<int64_t> loudest(const std::vector<int64_t>& power) {\n    std::vector<int64_t> out(power);\n    size_t n = out.size();\n    for (size_t i = 1; i < n; ++i) {\n        // compare without underflow: out[i-1] - 1 > out[i]\n        if (out[i - 1] > out[i]) out[i] = std::max(out[i], out[i - 1] - 1);\n    }\n    for (size_t i = n; i-- > 1;) {\n        if (out[i] > out[i - 1]) out[i - 1] = std::max(out[i - 1], out[i] - 1);\n    }\n    return out;\n}\n"
+   },
+   {
+    "name": "mixed_pairs",
+    "code": "int64_t mixed_pairs(const std::vector<int64_t>& size, const std::vector<int64_t>& colour) {\n    size_t n = size.size();\n    std::vector<std::pair<int64_t, int64_t>> v(n);\n    for (size_t i = 0; i < n; ++i) v[i] = std::make_pair(size[i], colour[i]);\n    std::sort(v.begin(), v.end());\n    int64_t ans = 0;\n    size_t i = 0;\n    while (i < n) {\n        size_t j = i;\n        int64_t same = 0;\n        while (j < n && v[j].first == v[i].first) {\n            size_t k = j;\n            while (k < n && v[k].first == v[i].first && v[k].second == v[j].second) ++k;\n            int64_t c = (int64_t)(k - j);\n            same += c * (c - 1) / 2;\n            j = k;\n        }\n        int64_t t = (int64_t)(j - i);\n        ans += t * (t - 1) / 2 - same;\n        i = j;\n    }\n    return ans;\n}\n"
+   },
+   {
+    "name": "job_chain",
+    "code": "int64_t job_chain(const std::vector<int64_t>& start, const std::vector<int64_t>& end, const std::vector<int64_t>& pay) {\n    size_t n = start.size();\n    if (n == 0) return 0;\n    std::vector<std::pair<int64_t, int32_t>> v(n);\n    for (size_t i = 0; i < n; ++i) v[i] = std::make_pair(end[i], (int32_t)i);\n    std::sort(v.begin(), v.end());\n    std::vector<int64_t> e(n);\n    std::vector<int32_t> pos(n);\n    for (size_t k = 0; k < n; ++k) {\n        e[k] = v[k].first;\n        pos[v[k].second] = (int32_t)(k + 1);\n    }\n    std::vector<int64_t> bit(n + 1, 0);\n    int64_t ans = 0;\n    for (size_t i = 0; i < n; ++i) {\n        // number of ends <= start[i]\n        int64_t x = start[i];\n        const int64_t* b = e.data();\n        const int64_t* p = b;\n        size_t m = n;\n        while (m > 1) {\n            size_t h = m / 2;\n            p += h & -(size_t)(p[h - 1] <= x);\n            m -= h;\n        }\n        size_t c = (size_t)(p - b) + (*p <= x ? 1 : 0);\n        int64_t best = 0;\n        for (; c > 0; c &= c - 1) if (bit[c] > best) best = bit[c];\n        best += pay[i];\n        if (best > ans) ans = best;\n        for (size_t q = (size_t)pos[i]; q <= n; q += q & (~q + 1)) if (bit[q] < best) bit[q] = best;\n    }\n    return ans;\n}\n"
+   },
+   {
+    "name": "cheaper_total",
+    "code": "std::vector<int64_t> cheaper_total(const std::vector<int64_t>& price) {\n    size_t n = price.size();\n    std::vector<int64_t> out(n, 0);\n    if (n == 0) return out;\n    std::vector<std::pair<int64_t, int32_t>> v(n);\n    for (size_t i = 0; i < n; ++i) v[i] = std::make_pair(price[i], (int32_t)i);\n    std::sort(v.begin(), v.end());\n    std::vector<int32_t> less(n);\n    size_t g = 0;\n    for (size_t k = 0; k < n; ++k) {\n        if (v[k].first != v[g].first) g = k;\n        less[v[k].second] = (int32_t)g;\n    }\n    std::vector<uint64_t> bit(n + 1, 0);\n    for (size_t j = 0; j < n; ++j) {\n        uint64_t s = 0;\n        for (size_t p = (size_t)less[j]; p > 0; p &= p - 1) s += bit[p];\n        out[j] = (int64_t)s;\n        uint64_t x = (uint64_t)price[j];\n        for (size_t p = (size_t)less[j] + 1; p <= n; p += p & (~p + 1)) bit[p] += x;\n    }\n    return out;\n}\n"
+   },
+   {
+    "name": "repeated",
+    "code": "int64_t repeated(const std::vector<int64_t>& a) {\n    std::vector<int64_t> v(a);\n    std::sort(v.begin(), v.end());\n    size_t n = v.size();\n    int64_t ans = 0;\n    size_t i = 0;\n    while (i < n) {\n        size_t j = i + 1;\n        while (j < n && v[j] == v[i]) ++j;\n        if (j - i >= 2) ++ans;\n        i = j;\n    }\n    return ans;\n}\n"
+   },
+   {
+    "name": "cut_costs",
+    "code": "int64_t cut_costs(const std::vector<int64_t>& a, int64_t fee) {\n    typedef __int128 i128;\n    size_t n = a.size();\n    if (n == 0) return 0;\n    std::vector<int64_t> s(n + 1);\n    std::vector<i128> b(n + 1);\n    size_t h = 0, t = 1;\n    s[0] = 0;\n    b[0] = 0;\n    int64_t P = 0;\n    i128 dp = 0;\n    for (size_t i = 0; i < n; ++i) {\n        P += a[i];\n        while (t - h >= 2 && b[h + 1] - b[h] <= (i128)2 * P * (s[h + 1] - s[h])) ++h;\n        i128 d = (i128)P - s[h];\n        dp = (b[h] - (i128)s[h] * s[h]) + d * d + fee;\n        i128 nb = dp + (i128)P * P;\n        bool add = true;\n        if (t > h && s[t - 1] == P) {\n            if (b[t - 1] <= nb) add = false;\n            else --t;\n        }\n        if (add) {\n            while (t - h >= 2 &&\n                   (b[t - 1] - b[t - 2]) * (i128)(P - s[t - 1]) >= (nb - b[t - 1]) * (i128)(s[t - 1] - s[t - 2])) --t;\n            s[t] = P;\n            b[t] = nb;\n            ++t;\n        }\n    }\n    return (int64_t)dp;\n}\n"
+   },
+   {
+    "name": "in_range",
+    "code": "static inline int64_t irLess(const int64_t* b, size_t n, int64_t x) {\n    const int64_t* p = b;\n    while (n > 1) {\n        size_t h = n / 2;\n        p += h & -(size_t)(p[h - 1] < x);\n        n -= h;\n    }\n    return (int64_t)(p - b) + ((n == 1 && *p < x) ? 1 : 0);\n}\nstatic inline int64_t irLessEq(const int64_t* b, size_t n, int64_t x) {\n    const int64_t* p = b;\n    while (n > 1) {\n        size_t h = n / 2;\n        p += h & -(size_t)(p[h - 1] <= x);\n        n -= h;\n    }\n    return (int64_t)(p - b) + ((n == 1 && *p <= x) ? 1 : 0);\n}\nstd::vector<int64_t> in_range(const std::vector<int64_t>& reading, const std::vector<int64_t>& low, const std::vector<int64_t>& high) {\n    std::vector<int64_t> r(reading);\n    std::sort(r.begin(), r.end());\n    size_t n = r.size(), m = low.size();\n    std::vector<int64_t> out(m, 0);\n    if (n == 0) return out;\n    for (size_t q = 0; q < m; ++q) {\n        if (low[q] > high[q]) continue;\n        out[q] = irLessEq(r.data(), n, high[q]) - irLess(r.data(), n, low[q]);\n    }\n    return out;\n}\n"
+   },
+   {
+    "name": "two_windows",
+    "code": "int64_t two_windows(const std::vector<int64_t>& a, int64_t k) {\n    int64_t n = (int64_t)a.size();\n    if (k < 1 || k > n / 2) return 0;\n    int64_t first = 0, second = 0;\n    for (int64_t i = 0; i < k; ++i) first += a[i];\n    for (int64_t i = k; i < 2 * k; ++i) second += a[i];\n    int64_t best = first;\n    int64_t ans = first + second;\n    for (int64_t i = 2 * k; i < n; ++i) {\n        second += a[i] - a[i - k];\n        first += a[i - k] - a[i - 2 * k];\n        if (first > best) best = first;\n        if (best + second > ans) ans = best + second;\n    }\n    return ans;\n}\n"
+   }
+  ]
+ },
+ {
+  "model": "large",
+  "arm": "naiv",
+  "solutions": [
+   {
+    "name": "overlaps",
+    "code": "def overlaps(start: list[int], end: list[int]) -> list[int]:\n    n = len(start)\n    return [sum(1 for j in range(n) if j != i and start[j] < end[i] and end[j] > start[i]) for i in range(n)]\n"
+   },
+   {
+    "name": "bigger_before",
+    "code": "def bigger_before(customer: list[int], amount: list[int]) -> list[int]:\n    return [sum(1 for j in range(i) if customer[j] == customer[i] and amount[j] > amount[i]) for i in range(len(customer))]\n"
+   },
+   {
+    "name": "songs",
+    "code": "def songs(length: list[int], minutes: int) -> int:\n    n = len(length)\n    return sum(1 for i in range(n) for j in range(i + 1, n) if (length[i] + length[j]) % (minutes * 60) == 0)\n"
+   },
+   {
+    "name": "steady_climb",
+    "code": "def steady_climb(reading: list[int], step: int) -> int:\n    n = len(reading)\n    best = [1] * n\n    for i in range(n):\n        for j in range(i):\n            if reading[i] - reading[j] >= step:\n                best[i] = max(best[i], best[j] + 1)\n    return max(best, default=0)\n"
+   },
+   {
+    "name": "bus_trip",
+    "code": "def bus_trip(stop: list[int], toll: list[int]) -> int:\n    def cheapest(i):\n        return 0 if i == 0 else min(cheapest(j) + (stop[i] - stop[j]) ** 2 for j in range(i)) + toll[i]\n    return cheapest(len(stop) - 1)\n"
+   },
+   {
+    "name": "hold",
+    "code": "def hold(price: list[int], days: int) -> int:\n    n = len(price)\n    best = max((price[j] - price[i] for j in range(n) for i in range(j) if j - i >= days), default=0)\n    return max(best, 0)\n"
+   },
+   {
+    "name": "near_twins",
+    "code": "def near_twins(a: list[int], value_gap: int, place_gap: int) -> int:\n    n = len(a)\n    return sum(1 for j in range(n) for i in range(j) if j - i <= place_gap and abs(a[i] - a[j]) <= value_gap)\n"
+   },
+   {
+    "name": "cooler_by",
+    "code": "def cooler_by(temp: list[int], k: int) -> list[int]:\n    return [max(temp[j] for j in range(i + 1) if i - j <= k) - temp[i] for i in range(len(temp))]\n"
+   },
+   {
+    "name": "peaks",
+    "code": "def peaks(a: list[int]) -> int:\n    n = len(a)\n    left = [sum(1 for i in range(j) if a[i] < a[j]) for j in range(n)]\n    right = [sum(1 for k in range(j + 1, n) if a[k] < a[j]) for j in range(n)]\n    return sum(left[j] * right[j] for j in range(n))\n"
+   },
+   {
+    "name": "weighted_distance",
+    "code": "def weighted_distance(x: list[int], w: list[int]) -> int:\n    n = len(x)\n    return sum(w[i] * w[j] * abs(x[i] - x[j]) for i in range(n) for j in range(i + 1, n))\n"
+   },
+   {
+    "name": "runs_with_sum",
+    "code": "def runs_with_sum(a: list[int], total: int) -> int:\n    n = len(a)\n    return sum(1 for i in range(n) for j in range(i, n) if sum(a[i:j + 1]) == total)\n"
+   },
+   {
+    "name": "longest_within",
+    "code": "def longest_within(a: list[int], budget: int) -> int:\n    n = len(a)\n    return max((j - i + 1 for i in range(n) for j in range(i, n) if sum(a[i:j + 1]) <= budget), default=0)\n"
+   },
+   {
+    "name": "bargains",
+    "code": "def bargains(price: list[int], quality: list[int]) -> int:\n    n = len(price)\n    return sum(1 for i in range(n) if not any(price[j] <= price[i] and quality[j] > quality[i] for j in range(n)))\n"
+   },
+   {
+    "name": "doubled",
+    "code": "def doubled(a: list[int]) -> int:\n    n = len(a)\n    return sum(1 for i in range(n) for j in range(i + 1, n) if a[j] > 2 * a[i])\n"
+   },
+   {
+    "name": "echo",
+    "code": "def echo(sound: list[int], room: list[int]) -> list[int]:\n    return [sum(sound[k - d] * room[d] for d in range(len(room)) if d <= k) for k in range(len(sound))]\n"
+   },
+   {
+    "name": "last_bigger",
+    "code": "def last_bigger(a: list[int]) -> list[int]:\n    return [max((j for j in range(i) if a[j] > a[i]), default=-1) for i in range(len(a))]\n"
+   },
+   {
+    "name": "loudest",
+    "code": "def loudest(power: list[int]) -> list[int]:\n    n = len(power)\n    return [max(power[j] - abs(i - j) for j in range(n)) for i in range(n)]\n"
+   },
+   {
+    "name": "mixed_pairs",
+    "code": "def mixed_pairs(size: list[int], colour: list[int]) -> int:\n    n = len(size)\n    return sum(1 for i in range(n) for j in range(i + 1, n) if size[i] == size[j] and colour[i] != colour[j])\n"
+   },
+   {
+    "name": "job_chain",
+    "code": "def job_chain(start: list[int], end: list[int], pay: list[int]) -> int:\n    n = len(start)\n    best = [pay[i] for i in range(n)]\n    for i in range(n):\n        for j in range(i):\n            if end[j] <= start[i]:\n                best[i] = max(best[i], best[j] + pay[i])\n    return max(best, default=0)\n"
+   },
+   {
+    "name": "cheaper_total",
+    "code": "def cheaper_total(price: list[int]) -> list[int]:\n    return [sum(price[j] for j in range(i) if price[j] < price[i]) for i in range(len(price))]\n"
+   },
+   {
+    "name": "repeated",
+    "code": "def repeated(a: list[int]) -> int:\n    earlier = [sum(1 for j in range(i) if a[j] == a[i]) for i in range(len(a))]\n    return sum(1 for e in earlier if e == 1)\n"
+   },
+   {
+    "name": "cut_costs",
+    "code": "def cut_costs(a: list[int], fee: int) -> int:\n    def cheapest(i):\n        return 0 if i == 0 else min(cheapest(j) + fee + sum(a[j:i]) ** 2 for j in range(i))\n    return cheapest(len(a))\n"
+   },
+   {
+    "name": "in_range",
+    "code": "def in_range(reading: list[int], low: list[int], high: list[int]) -> list[int]:\n    return [sum(1 for r in reading if r >= low[q] and r <= high[q]) for q in range(len(low))]\n"
+   },
+   {
+    "name": "two_windows",
+    "code": "def two_windows(a: list[int], k: int) -> int:\n    m = len(a) - k + 1\n    window = [sum(a[i:i + k]) for i in range(m)]\n    return max(window[i] + window[j] for j in range(m) for i in range(j) if j - i >= k)\n"
+   }
+  ]
+ }
+]

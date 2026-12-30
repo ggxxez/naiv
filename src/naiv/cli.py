@@ -1,4 +1,4 @@
-"""Command line: naiv check | c | guide."""
+"""Command line: naiv check | ask | c | guide."""
 from __future__ import annotations
 
 import argparse
@@ -9,6 +9,7 @@ import random
 import sys
 from importlib.resources import files
 
+from .ask import questions, spoken
 from .core import NaivError
 from .engine import load
 from .reference import python
@@ -93,6 +94,27 @@ def check(args):
     return 0 if all(x["ok"] for x in found) else 1
 
 
+def ask(args):
+    out = []
+    for f in load(args.file):
+        if args.function not in (None, f.tree.name):
+            continue
+        if missing := [a.arg for a in f.tree.args.args if sample(a.annotation, random.Random(0), 2) is None]:
+            print(f"{f.tree.name}: parameter {missing[0]} has no type that naiv knows", file=sys.stderr)
+            return 1
+        asked, settled, tried = questions(f, args.most)
+        out.append({"function": f.tree.name, "means": ast.get_docstring(f.tree) or "", "questions": [{"inputs": a, "answer": b, "settles": c} for a, b, c in asked],
+                    "variants": tried, "told_apart": settled})
+        if not args.json:
+            print(f"{f.tree.name}" + (f": {out[-1]['means'].splitlines()[0]}" if out[-1]["means"] else ""))
+            for a, b, _ in asked:
+                print(f"    {spoken(f, a)}\n        the answer is {b!r}. Right?")
+            print(f"    If so, {settled} of {tried} programs that differ in one small thing are ruled out.\n")
+    if args.json:
+        print(json.dumps(out, indent=1))
+    return 0
+
+
 def show_c(args):
     for f in load(args.file):
         if f.tree.name == args.function:
@@ -111,6 +133,12 @@ def main(argv=None):
     c.add_argument("--json", action="store_true", help="for programs and AI agents")
     c.add_argument("--cases", type=int, default=60, help="random inputs per function (default 60)")
     c.set_defaults(do=check)
+    q = sub.add_parser("ask", help="ask a few small questions that show whether a program says what was meant")
+    q.add_argument("file")
+    q.add_argument("function", nargs="?")
+    q.add_argument("--most", type=int, default=5, help="questions per function (default 5)")
+    q.add_argument("--json", action="store_true", help="for programs and AI agents")
+    q.set_defaults(do=ask)
     s = sub.add_parser("c", help="print the C that one function becomes")
     s.add_argument("file")
     s.add_argument("function")
