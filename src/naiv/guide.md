@@ -22,10 +22,10 @@ def warmer_before(t: list[float]) -> list[int]:
 - functions, and functions that call themselves with whole numbers. Their results are remembered, so plain recursion is fine:
 
 ```python
-def cheapest_trip(x: list[int], fee: int) -> int:
-    def cost(i):
-        return 0 if i == 0 else min(cost(j) + (x[i] - x[j]) ** 2 + fee for j in range(i))
-    return cost(len(x) - 1)
+def fewest_coins(coin: list[int], amount: int) -> int:
+    def fewest(k):
+        return 0 if k == 0 else min((fewest(k - c) + 1 for c in coin if c <= k), default=10**15)
+    return fewest(amount)
 ```
 
 **You cannot use** `while`, classes, dictionaries, sets other than `len(set(...))`, `break` after counting, changing a list you were given, printing or files.

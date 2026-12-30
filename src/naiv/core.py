@@ -231,6 +231,11 @@ def _bound_atom(atom, ranges, top):
         low, high = ranges[atom[1]]
         outer = {v: r for v, r in ranges.items() if v != atom[1]}
         return bound(("sub", high, ONE) if top else low, outer, top)
+    if k == "if" and atom[1][0] == "lt" and atom[1][2] == ZERO and atom[2][0] == "max2" and atom[3][0] == "min2" and ZERO in atom[2]:
+        # A slice bound that may count from the end stays inside the list whatever it is.
+        size = next((x for x in atom[3][1:] if x != atom[1][1]), None)
+        if size is not None and not free(size) & ranges.keys():
+            return size if top else ZERO
     if k in ("min2", "max2", "if"):
         parts = [bound(x, ranges, top) for x in atom[-2:]]
         if None in parts:

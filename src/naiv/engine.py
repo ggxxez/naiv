@@ -36,7 +36,7 @@ def compiler():
 def build(source: str) -> ctypes.CDLL:
     """Compile C to a shared library, once for each source."""
     cc = compiler()
-    flags = [os.environ.get("NAIV_OPT", "-O2"), "-march=native", "-shared", "-fPIC", "-w", "-fno-math-errno", "-ffp-contract=off", "-lm", "-lpthread"]
+    flags = [*os.environ.get("NAIV_OPT", "-O2").split(), "-march=native", "-shared", "-fPIC", "-w", "-fno-math-errno", "-ffp-contract=off", "-lm", "-lpthread"]
     key = hashlib.sha256("\0".join([cc, *flags, source]).encode()).hexdigest()[:32]
     folder = pathlib.Path(os.environ.get("NAIV_CACHE") or pathlib.Path.home() / ".cache" / "naiv")
     folder.mkdir(parents=True, exist_ok=True)
@@ -84,9 +84,9 @@ def kind_of(name, value):
 class Program:
     """One function compiled for one combination of argument types."""
 
-    def __init__(self, tree: ast.FunctionDef, kinds, lookup=None, fast=True):
+    def __init__(self, tree: ast.FunctionDef, kinds, lookup=None, fast=True, naturals=()):
         from .plan import Planner
-        self.unit = Front(kinds, lookup).function(tree)
+        self.unit = Front(kinds, lookup, naturals).function(tree)
         self.gen = Gen(self.unit, None)
         if fast:
             self.gen.planner = Planner(self.gen)
@@ -191,9 +191,11 @@ class Fast:
         bound = self.signature.bind(*args, **named)
         bound.apply_defaults()
         kinds = [(n, kind_of(n, v)) for n, v in bound.arguments.items()]
-        key = tuple((n, k if isinstance(k, str) else (k.type, len(k.sizes), k.sizes[-1])) for n, k in kinds)
+        # Whether a number is negative decides what a[i:i + k] means, so each sign gets its own program.
+        naturals = {n for n, v in bound.arguments.items() if isinstance(v, int) and v >= 0}
+        key = tuple((n, (k, n in naturals) if isinstance(k, str) else (k.type, len(k.sizes), k.sizes[-1])) for n, k in kinds)
         if key not in self.programs:
-            self.programs[key] = Program(self.tree, kinds, self.lookup, not self.naive)
+            self.programs[key] = Program(self.tree, kinds, self.lookup, not self.naive, naturals)
         return self.programs[key]
 
     def __call__(self, *args, **named):

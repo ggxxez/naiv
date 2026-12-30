@@ -44,7 +44,7 @@ COMPARE = {ast.Lt: ("lt", False), ast.LtE: ("le", False), ast.Gt: ("lt", True), 
 
 
 class Front(Loops):
-    def __init__(self, params, lookup=None):
+    def __init__(self, params, lookup=None, naturals=()):
         self.unit = Unit(params)
         self.count = 0
         self.functions = {}  # name -> (ast.FunctionDef, scope)
@@ -53,7 +53,7 @@ class Front(Loops):
         self.lookup = lookup or (lambda name: None)
         self.scope = {}
         self.scope_before_loop = {}  # list name -> the array it was before the loop that is changing it
-        self.naturals = set()  # loop variables that start at 0 or above
+        self.naturals = set(naturals)  # loop variables that start at 0 or above, and arguments that are not negative this time
         self.texts = {}  # string constant -> name of the scalar that holds its rank
         for name, kind in params:
             if isinstance(kind, Array):

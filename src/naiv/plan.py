@@ -23,7 +23,8 @@ from math import gcd
 from .core import FALSE, ONE, TRUE, ZERO, bound, combine, constant, expression, free, poly, product, rebuild, scale, substitute, tables, tidy, trim, walk
 from .front import Array
 
-Loop = namedtuple("Loop", "var low high up before")  # before: lines that run just before the loop starts
+# before: lines that run just before the loop starts. up is None for points that arrive one by one, which is no loop to build on.
+Loop = namedtuple("Loop", "var low high up before")
 Piece = namedtuple("Piece", "filters guards groups keys body low high")
 Plan = namedtuple("Plan", "cost how data")
 MANY = 48  # alternatives a reduction may be split into
@@ -117,7 +118,7 @@ class Planner:
         inside = free(reduction(kind, binders, conditions, body))
         loops = g.loops
         level = max((k for k, l in enumerate(loops) if l.var in inside), default=-1)
-        if loops and level < len(loops) - 1 and any(constant(poly(tidy(("sub", hi, lo)))) is None for _, lo, hi in binders):
+        if loops and level < len(loops) - 1 and loops[level + 1].up is not None and any(constant(poly(tidy(("sub", hi, lo)))) is None for _, lo, hi in binders):
             return self.hoist(e, context, total, level)
         better = trim(reduction(kind, binders, conditions, body), {v: (lo, hi) for v, lo, hi in context})
         better = self.solve(self.running_sums(better, context))
@@ -608,6 +609,8 @@ class Planner:
     def steady(self, low, high, fresh):
         """A loop variable i such that the window's moving end is i plus a constant and moves the way i does."""
         for l in self.ahead:
+            if l.up is None:
+                continue
             end = high if l.up else low
             if end is not None:
                 rest = combine(poly(end), poly(("var", l.var)), -1)
@@ -888,14 +891,12 @@ class Planner:
         bad, skip = g.fresh("bad"), g.fresh("skip")
         g.put(f"if ({s}_bad) goto {g.label};")
         g.put(f"for (; {s} < {stop} && {s} < {s}_high; {s}++) {{" if loop.up else f"for (; {s} >= {stop} && {s} >= {s}_low; {s}--) {{", f"i64 {v} = {s};")
-        saved, g.loops = g.loops, [*g.loops, Loop(v, piece.low, piece.high, True, [])]
+        saved, g.loops = g.loops, [*g.loops, Loop(v, piece.low, piece.high, None, None)]
         with g.Into(g, g.lines, bad):
             context = ((v, piece.low, piece.high),)
             for c in piece.filters:
                 g.put(f"if (!{g.ex(c, context)}) goto {skip};")
             body(s, context)
-        if g.loops[-1].before:
-            raise AssertionError("a loop inside an arriving point")
         g.loops = saved
         g.put(f"{skip}: continue;", f"{bad}: {s}_bad = 1; error = OK; goto {g.label};", "}")
         return s
