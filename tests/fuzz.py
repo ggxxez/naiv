@@ -1,0 +1,186 @@
+"""Random naive programs, each run by naiv and by Python on random data.
+
+    python tests/fuzz.py [seconds] [seed]
+
+Programs are made of the pieces naiv takes apart: ranges that depend on outer variables, equalities, inequalities, windows, abs, min,
+max, products, recursive functions in both directions. Whenever Python has an answer, naiv must have the same one.
+"""
+import ast
+import collections
+import multiprocessing
+import os
+import random
+import sys
+import time
+
+os.environ.setdefault("NAIV_OPT", "-O0")
+
+from naiv.core import NaivError  # noqa: E402
+from naiv.engine import Fast  # noqa: E402
+from naiv.reference import python  # noqa: E402
+
+
+class Maker:
+    def __init__(self, r):
+        self.r = r
+
+    def pick(self, *options):
+        return self.r.choice(options)
+
+    def index(self, v):
+        return self.pick(v, v, v, v, f"{v}-1", f"{v}+1", f"n-1-{v}")
+
+    def term(self, names):
+        """Something about one variable or about the parameters."""
+        v = self.r.choice(names)
+        return self.pick(f"a[{v}]", f"a[{v}]", f"b[{v}]", v, f"a[{v}]*b[{v}]", f"a[{v}]+b[{v}]", f"a[{v}]-{v}", f"a[{self.index(v)}]", "k", "2", f"a[{v}]%3", f"b[{v}]//2")
+
+    def condition(self, v, outer):
+        """A condition that usually ties the inner variable v to an outer one."""
+        o = self.r.choice(outer) if outer else v
+        x, y = self.term([v]), self.term([o])
+        op = self.pick("<", "<=", ">", ">=", "==", "==", "!=")
+        return self.pick(
+            f"{x} {op} {y}", f"{x} {op} {y}", f"{x} {op} {y}", f"{y} {op} {x}", f"abs({x} - {y}) {self.pick('<=', '<', '>', '==')} k", f"{x} + {y} {op} k",
+            f"({x} + {y}) % 3 == {self.pick('0', '1')}", f"{v} != {o}", f"{y} - k <= {x} < {y}", f"({x} < {y} or {self.term([v])} == k)", f"not {x} < {y}",
+            f"max({x}, {y}) {op} k", f"2*{x} {op} {y}", f"{x} {op} k", f"a[{v}] < a[{o}] < b[{v}]", f"{v} - {o} {op} k")
+
+    def ranges(self, v, outer):
+        o = self.r.choice(outer) if outer else None
+        options = ["range(n)", "range(n)", "range(len(a))", "range(1, n)", "range(k, n)", "range(n-1, -1, -1)", "range(0, n, 2)"]
+        if o:
+            options += [f"range({o})"] * 4 + [f"range({o}+1, n)"] * 3 + [f"range(max(0, {o}-k), {o})", f"range(max(0, {o}-k), {o}+1)", f"range({o}, min(n, {o}+k))", f"range({o}+1)"]
+        return self.r.choice(options)
+
+    def value(self, v, outer):
+        o = self.r.choice(outer) if outer else v
+        x, y = self.term([v]), self.term([o])
+        return self.pick("1", "1", x, x, f"{x} + {y}", f"{x} - {y}", f"{x} * {y}", f"abs({x} - {y})", f"max({x}, {y})", f"min({x}, {y})", f"({x} - {y})**2", f"{x} * {y} + {self.term([v])}",
+                         f"({x} if {self.term([v])} < {y} else {y})", f"a[{o}-{v}]" if outer else x, f"b[{v}]*a[{o}-{v}]" if outer else x)
+
+    def reduction(self, outer, depth=0, call=None):
+        kind = self.pick("sum", "sum", "sum", "min", "max", "any", "all")
+        loops, names, tests = [], [], []
+        many = 1 if depth or call else self.pick(1, 1, 1, 2, 2, 3) if outer else self.pick(2, 2, 3)
+        for v in ["p", "q", "r"][:many] if not depth else ["s"]:
+            loops.append(f"for {v} in {self.ranges(v, outer + names)}")
+            before = outer + names
+            names.append(v)
+            for _ in range(self.pick(0, 1, 1, 2, 2, 3) if many < 3 else self.pick(0, 1, 1)):
+                tests.append((len(loops) - 1, self.condition(v, before)))
+        v = names[-1]
+        body = self.value(v, outer + names[:-1])
+        if call:
+            body = self.pick(f"{call}({v})", f"{call}({v}) + {body}", f"{call}({v}) + {self.term([v])}", f"{call}({v}) + (a[{outer[0]}] - b[{v}])**2", f"{call}({v}) + k*({outer[0]} - {v})")
+        elif not depth and self.r.random() < 0.15:
+            body = self.reduction([v, *outer][:2], 1)
+        if kind in ("any", "all"):
+            body = self.condition(v, outer + names[:-1])
+        text = ""
+        for i, l in enumerate(loops):
+            text += " " + l + "".join(f" if {t}" for j, t in tests if j == i)
+        if kind in ("min", "max"):
+            return f"{kind}(({body}{text}), default={self.pick('0', '-1', '7')})"
+        return f"{kind}({body}{text})"
+
+    def program(self):
+        head = "def f(a, b, k):\n    n = len(a)\n"
+        shape = self.pick("list", "list", "whole", "whole", "up", "up", "down", "table", "special")
+        if shape == "special":
+            inside = self.pick("0 <= i-p < n", "p <= i if i-p < n", "0 <= p-i", "p+i < n", "i-p >= 0 if i-p < len(b)", "0 <= i-p < n if a[p] > k", "0 <= i-p < n if b[i-p] != k")
+            other = "b[p-i]" if "p-i" in inside else "b[p+i]" if "p+i" in inside else "b[i-p]"
+            line = f"{self.pick('min', 'max')}(({self.pick('a[p]*b[i]', 'p*a[i]', '(a[p]-b[i])**2', '(p-i)**2*k')} + {self.pick('b[p]', 'p', 'a[p]*b[p]', '0')} for p in {self.ranges('p', ['i'])}), default=5)"
+            back = self.pick("range(n)", "range(n-1, -1, -1)", "reversed(range(n))", "range(2*n-1)")
+            if "2*n" in back:
+                return head + f"    return [sum({self.pick('a[p]', 'a[p]*k', 'a[p]*p')}*{other} for p in range(n) if {inside}) for i in {back}]\n"
+            return head + f"    return [{self.pick(line, f'sum(a[p]*{other} for p in range(n) if {inside})')} for i in {back}]\n"
+        if shape == "list":
+            return head + f"    return [{self.reduction(['i'])} for i in range(n)]\n"
+        if shape == "whole":
+            return head + f"    return {self.reduction([])}\n"
+        if shape == "table":
+            inner = f"g(x-1, y) + g(x, y-1) + {self.term(['x', 'y'])}" if self.r.random() < 0.5 else f"max((g(x-1, q) + {self.value('q', ['y'])} for q in range(y)), default=0)"
+            return head + f"    def g(x, y):\n        if x <= 0 or y <= 0:\n            return {self.pick('0', 'x', 'y+1')}\n        return {inner}\n    return [g(n-1, i) for i in range(n)]\n"
+        extra = self.pick("", " + a[x]", " + b[x]*k", " + 1")
+        if shape == "up":
+            r = self.reduction(["x"], 0, "g").replace(f"range({'x'}+1, n)", "range(x)").replace("range(n-1, -1, -1)", "range(x)").replace("range(n)", "range(x)").replace("range(len(a))", "range(x)")
+            r = r.replace("range(1, n)", "range(1, x)").replace("range(k, n)", "range(k, x)").replace("range(0, n, 2)", "range(0, x, 2)").replace("range(x+1)", "range(x)").replace("range(max(0, x-k), x+1)", "range(max(0, x-k), x)").replace("range(x, min(n, x+k))", "range(x)")
+        else:
+            r = self.reduction(["x"], 0, "g")
+            for old in ("range(n-1, -1, -1)", "range(n)", "range(len(a))", "range(1, n)", "range(k, n)", "range(0, n, 2)", "range(x+1)", "range(x)", "range(max(0, x-k), x+1)", "range(max(0, x-k), x)"):
+                r = r.replace(old, "range(x+1, n)")
+            r = r.replace("range(x, min(n, x+k))", "range(x+1, min(n, x+k))")
+        if r.startswith(("any", "all")):
+            r = f"(1 if {r} else 0)"
+        return head + f"    def g(x):\n        return {r}{extra}\n    return [g(i) for i in range(n)]\n"
+
+
+def one(seed, runs=12):
+    """(verdict, how, program, inputs, naiv's answer, Python's answer)"""
+    r = random.Random(seed)
+    text = Maker(r).program()
+    space = {}
+    exec(text, space)
+    f = Fast.__new__(Fast)
+    f.function, f.naive, f.programs, f.tree = space["f"], False, {}, ast.parse(text).body[0]
+    import inspect
+    f.signature = inspect.signature(space["f"])
+    right = python(f)
+    slow, lenient = 0, False
+    how = set()
+    for _ in range(runs):
+        n, top = r.choice([0, 1, 2, 3, 5, 8, 12]), r.choice([2, 4, 10, 10, 10**6])
+        args = [r.randrange(-top, top) for _ in range(n)], [r.randrange(-top, top) for _ in range(n)], r.randrange(0, 5)
+        try:
+            want = right(*args)
+        except (IndexError, ValueError, ZeroDivisionError, RecursionError) as e:
+            want = type(e).__name__
+        try:
+            got = f(*args)
+        except NaivError as e:
+            return "refused", str(e)[:80], text, None, None, None
+        except OverflowError:
+            continue
+        except (IndexError, ValueError, ZeroDivisionError, RecursionError) as e:
+            got = type(e).__name__
+        except AssertionError as e:
+            return "broken", str(e)[:1500], text, args, None, None
+        p = f.program(*args)
+        slow += getattr(p, "fallbacks", 0) > 0 and not isinstance(want, str)
+        how |= {x["how"].split(" ")[0] + (" " + x["how"].split(" ")[1] if " " in x["how"] else "") for x in p.notes}
+        if isinstance(want, str) and not isinstance(got, str):
+            lenient = True  # Python stops with an error in a condition that naiv never had to look at
+            continue
+        if got != want:
+            return "WRONG", "; ".join(sorted(how)), text, args, got, want
+    return "right" + (" (fell back)" if slow else "") + (" (no error)" if lenient else ""), "; ".join(sorted(how)) or "loop", text, None, None, None
+
+
+def work(job):
+    seed, end = job
+    out = []
+    while time.time() < end:
+        try:
+            out.append((seed, *one(seed)))
+        except Exception as e:  # noqa: BLE001
+            out.append((seed, "crashed", f"{type(e).__name__}: {e}", Maker(random.Random(seed)).program(), None, None, None))
+        seed += 1_000_003
+    return out
+
+
+def main():
+    seconds, first = float(sys.argv[1]) if len(sys.argv) > 1 else 40, int(sys.argv[2]) if len(sys.argv) > 2 else 1
+    cores = os.cpu_count() or 1
+    with multiprocessing.Pool(cores) as pool:
+        found = [x for part in pool.map(work, [(first + i, time.time() + seconds) for i in range(cores)]) for x in part]
+    print(len(found), "programs:", dict(collections.Counter(x[1] for x in found)))
+    print("algorithms:", dict(collections.Counter(h for x in found if x[1].startswith("right") for h in x[2].split("; ")).most_common()))
+    print("refused:", collections.Counter(x[2] for x in found if x[1] == "refused").most_common(5))
+    bad = [x for x in found if x[1] in ("WRONG", "broken", "crashed")]
+    for x in sorted(bad, key=lambda x: (x[1] != "WRONG", len(x[3])))[:int(os.environ.get("SHOW", "5"))]:
+        print(f"\n--- seed {x[0]}: {x[1]} ({x[2]})\n{x[3]}  inputs {x[4]}\n  naiv   {x[5]}\n  Python {x[6]}")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

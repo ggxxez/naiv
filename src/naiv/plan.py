@@ -1,0 +1,1080 @@
+"""The optimiser: replace a loop over all items by a question to a data structure.
+
+A reduction such as `max(best(j) for j in range(i) if a[j] < a[i])` runs over an inner variable j, inside loops over outer ones.
+Algebra moves everything about j to one side. What is left is a list of constraints that decides the algorithm:
+
+    f(j) == g(i)              group the points by f and look g up
+    low(i) <= f(j) < high(i)  sort the points by f and search twice
+    two such ranges           a wavelet matrix, or a sweep over one of them with a tree over the other
+    j < i while i goes up     let points arrive one by one, which also allows values that are still being computed
+
+and the values decide what is kept for each range: running sums, running or sparse extremes, or lines when the value is a product of
+something about i and something about j. A sum over a[j] * b[i - j] is a convolution, done by number-theoretic transform.
+
+Every plan has the original loop behind it: if anything goes wrong on the fast path, such as an error in a value Python would never
+have looked at, that loop decides.
+"""
+from __future__ import annotations
+
+from collections import namedtuple
+from functools import reduce as fold
+from math import gcd
+
+from .core import FALSE, ONE, TRUE, ZERO, bound, combine, constant, expression, free, poly, product, rebuild, scale, substitute, tables, tidy, trim, walk
+from .front import Array
+
+Loop = namedtuple("Loop", "var low high up before")  # before: lines that run just before the loop starts
+Piece = namedtuple("Piece", "filters guards groups keys body low high")
+Plan = namedtuple("Plan", "cost how data")
+MANY = 48  # alternatives a reduction may be split into
+PIECEWISE = ("abs", "min2", "max2", "if")
+
+
+class NoPlan(Exception):
+    """Why a reduction has to stay a loop."""
+
+
+def reduction(kind, binders, conditions, body, default=None):
+    return "reduce", kind, tuple(binders), tuple(conditions), body, default
+
+
+# --- conditions as disjoint alternatives of simple tests ------------------------------------------------------------------
+
+
+def alternatives(e, want=True):
+    """The ways a condition can hold, each a list of tests, no two of which hold together.
+
+    A test is ("lt", p): p < 0, ("eq", p): p == 0 for whole-number polynomials p, or ("is", expression, truth).
+    """
+    k = e[0]
+    if k == "bool":
+        return [[]] if e[1] == want else []
+    if k == "not":
+        return alternatives(e[1], not want)
+    if k in ("and", "or"):
+        if (k == "and") == want:
+            return [x + y for x in alternatives(e[1], want) for y in alternatives(e[2], want)]
+        return alternatives(e[1], want) + [x + y for x in alternatives(e[1], not want) for y in alternatives(e[2], want)]
+    if k in ("lt", "le", "eq", "ne"):
+        p = combine(poly(e[1]), poly(e[2]), -1)
+        return _order(k, p, want)
+    if k in ("flt", "fle", "feq", "fne"):
+        # A float is compared through a whole number that orders the same way.
+        p = combine(poly(("fkey", e[1])), poly(("fkey", e[2])), -1)
+        return _order(k[1:], p, want)
+    return [[("is", e, want)]]
+
+
+def _order(k, p, want):
+    less, more = ("lt", p), ("lt", scale(p, -1))
+    if k == "lt":
+        return [[less]] if want else [[("lt", combine(scale(p, -1), {(): 1}, -1))]]
+    if k == "le":
+        return [[("lt", combine(p, {(): 1}, -1))]] if want else [[more]]
+    if (k == "eq") == want:
+        return [[("eq", p)]]
+    return [[less], [more]]
+
+
+def parts(test):
+    """The expressions inside a test."""
+    return [a for m in test[1] for a in m] if test[0] != "is" else [test[1]]
+
+
+def replace(test, atom, new):
+    """A test or polynomial with one atom replaced by a polynomial."""
+    if test[0] == "is":
+        return test
+    return test[0], _swap(test[1], atom, new)
+
+
+def _swap(p, atom, new):
+    out = {}
+    for m, c in p.items():
+        term = {(): c}
+        for a in m:
+            term = product(term, new if a == atom else {(a,): 1})
+        out = combine(out, term)
+    return out
+
+
+def joined(exprs, op):
+    return fold(lambda a, b: a if a == b else (op, a, b), exprs)
+
+
+class Planner:
+    def __init__(self, gen):
+        self.g = gen
+        self.made = {}  # structures that can be used again
+        self.why = {}
+
+    # --- entry --------------------------------------------------------------------------------------------------------
+
+    def into(self, e, context, total) -> bool:
+        """Compute a reduction into the accumulator `total` with something better than its own loop, if there is anything."""
+        g = self.g
+        _, kind, binders, conditions, body, default = e
+        inside = free(reduction(kind, binders, conditions, body))
+        loops = g.loops
+        level = max((k for k, l in enumerate(loops) if l.var in inside), default=-1)
+        if loops and level < len(loops) - 1 and any(constant(poly(tidy(("sub", hi, lo)))) is None for _, lo, hi in binders):
+            return self.hoist(e, context, total, level)
+        better = trim(reduction(kind, binders, conditions, body), {v: (lo, hi) for v, lo, hi in context})
+        better = self.solve(self.running_sums(better, context))
+        plan = self.best(better, context)
+        same = len(better[2]) == len(binders)
+        if same and (plan.how == "loop" and len(binders) == 1 or plan.cost >= self.price(e) and plan.how != "split"):
+            return False
+        back, done = g.fresh("back"), g.fresh("done")
+        g.put("{")
+        copy = g.accumulator(e)
+        with g.Into(g, g.lines, back):
+            self.run(plan, better, context, copy)
+        g.merge(total, copy)
+        g.put(f"goto {done};", f"{back}: error = OK; fallbacks++;")
+        saved, g.planner = g.planner, None
+        g.loop(e, context, total)
+        g.planner = saved
+        g.put(f"{done}:;", "}")
+        return True
+
+    # --- rewriting before choosing ------------------------------------------------------------------------------------
+
+    def solve(self, e):
+        """i + j == k fixes j: put k - i in its place and drop its loop."""
+        _, kind, binders, conditions, body, _ = e
+        for c in conditions:
+            if c[0] != "eq":
+                continue
+            p = combine(poly(c[1]), poly(c[2]), -1)
+            for v, lo, hi in binders:
+                me = (("var", v),)
+                rest = {m: x for m, x in p.items() if m != me}
+                if p.get(me) not in (1, -1) or v in free(expression(rest)):
+                    continue
+                value = expression(scale(rest, -p[me]))
+                turn = {v: value}
+                later = [b for b in binders if b[0] != v]
+                # The value may use variables of loops further in, so those must not get their range from v.
+                if any(v in free(a) | free(b) for _, a, b in later) and free(value) & {b[0] for b in later}:
+                    continue
+                tests = [("le", lo, value), ("lt", value, hi), *(substitute(x, turn) for x in conditions if x is not c)]
+                loops = [(w, tidy(substitute(a, turn)), tidy(substitute(b, turn))) for w, a, b in later]
+                self.note(e, f"{plain_name(v)} follows from {show(c)}, so its loop is gone", 0)
+                return self.solve(reduction(kind, loops, tuple(map(tidy, tests)), tidy(substitute(body, turn))))
+        return e
+
+    def running_sums(self, e, context):
+        """sum(a[i:j]) is s[j] - s[i] for running sums s, which takes the two ends apart."""
+        _, kind, binders, conditions, body, _ = e
+        ranges = {v: (lo, hi) for v, lo, hi in (*context, *binders)}
+
+        def turn(x):
+            if x[0] == "reduce" and x[1] == "sum" and len(x[2]) == 1 and self.g.type(x[4]) == "int":
+                (v, lo, hi), = x[2]
+                inside = free(x[4]).union(*map(free, x[3])) - {v}
+                known = not inside & ranges.keys() and not any(n in self.g.building for y in (x[4], *x[3]) for n in tables(y))
+                moving = (free(lo) | free(hi)) & {b[0] for b in binders}
+                if known and moving:
+                    low, high = bound(lo, ranges, False), bound(hi, ranges, True)
+                    gap = bound(("sub", lo, hi), ranges, True)
+                    if None not in (low, high, gap):
+                        s = self.running_sum(v, tidy(low), tidy(high), x[3], x[4])
+                        difference = ("sub", ("get", s, tidy(("sub", hi, low))), ("get", s, tidy(("sub", lo, low))))
+                        c = constant(poly(gap))
+                        return tidy(difference) if c is not None and c <= 0 else ("if", ("lt", lo, hi), tidy(difference), ZERO)
+            return rebuild(x, turn)
+        if len(binders) + len(context) < 2:
+            return e
+        return reduction(kind, binders, tuple(map(turn, conditions)), turn(body))
+
+    def running_sum(self, v, low, high, conditions, body):
+        g = self.g
+        made = tidy_names(("sums", low, high, conditions, body), v)
+        if made not in self.made:
+            s = self.made[made] = g.fresh("sums_")
+            g.arrays[s] = Array(s, "int", [("var", f"{s}_n0")], "list", shown="running sum")
+            g.types[f"{s}_n0"] = "int"
+            g.prologue.append([f"i64 *{s} = NULL, {s}_n0 = 0; uint8_t *{s}_bad = NULL;"])
+            piece = Piece(tuple(conditions), (), (), {}, None, low, high)
+            lines, bad = self.scan(v, piece, lambda: g.put(f"{s} = zeroed((many + 1) * 8); {s}_n0 = many + 1;"),
+                                   lambda inner: g.put(f"{s}[{v} - {self.first(low)} + 1] = {g.ex(body, inner)};"))
+            lines += [f"for (i64 i = 0; i + 1 < {s}_n0; i++) if (__builtin_add_overflow({s}[i], {s}[i + 1], &{s}[i + 1])) goto {bad};", "}",
+                      f"if (0) {{ {bad}: {s}_bad = keep({s}_n0 + 1); memset({s}_bad, E_OVERFLOW, {s}_n0); error = OK; }}"]
+            g.prologue.append(lines)
+        return self.made[made]
+
+    def first(self, low):
+        """The start of a scan, computed again where it is needed."""
+        return self.g.ex(low)
+
+    def hoist(self, e, context, total, level):
+        """A reduction that does not change in the innermost loops is computed once before them."""
+        g = self.g
+        loops, before = g.loops, g.loops[level + 1].before
+        key = ("hoist", id(before), e[:5])
+        if key not in self.made:
+            kept, bad = g.fresh("kept"), g.fresh("bad")
+            lines = []
+            g.loops = loops[:level + 1]
+            with g.Into(g, lines, bad):
+                value = g.accumulator(e, kept)
+                g.put(f"int {kept}_ok = 0;", "{")
+                inner = context[:level + 1]
+                if not self.into(e, inner, value):
+                    g.loop(e, inner, value)
+                g.put(f"{kept}_ok = 1;", "}", f"{bad}: error = OK;")
+            g.loops = loops
+            before.append(lines)
+            self.made[key] = value, kept
+            self.note(e, "computed once, before the loop it does not depend on", 0)
+        value, kept = self.made[key]
+        g.put(f"if ({kept}_ok) {{")
+        g.merge(total, value)
+        g.put("} else {")
+        saved, g.planner = g.planner, None
+        g.loop(e, context, total)
+        g.planner = saved
+        g.put("}")
+        return True
+
+    def note(self, e, text, cost):
+        self.g.notes.append({"what": e, "how": text, "cost": cost})
+
+    def price(self, e):
+        """The power of n that the loops of a reduction cost as written."""
+        return sum(constant(poly(tidy(("sub", hi, lo)))) is None for _, lo, hi in e[2])
+
+    # --- choosing -----------------------------------------------------------------------------------------------------
+
+    def best(self, e, context, depth=0):
+        """The cheapest plan for a reduction without a default."""
+        _, kind, binders, conditions, body, _ = e
+        if not binders:
+            return Plan(0.0, "loop", None)
+        if len(binders) == 1:
+            try:
+                return self.ask(e, context)
+            except NoPlan as reason:
+                self.why[e] = str(reason)
+                return Plan(self.price(e), "loop", None)
+        if len(binders) > 5:
+            return Plan(self.price(e), "loop", None)
+        separate = self.separate(e)
+        if separate:
+            plans = [self.best(x, context, depth + 1) for x in separate]
+            return Plan(max(p.cost for p in plans), "split", list(zip(separate, plans)))
+        options = []
+        for k in range(len(binders)):
+            turned = self.outermost(e, k)
+            if turned:
+                (v, lo, hi), own, inner = turned
+                plan = self.best(inner, (*context, (v, lo, hi)), depth + 1)
+                fixed = constant(poly(tidy(("sub", hi, lo)))) is not None
+                options.append(Plan(plan.cost + (0 if fixed else 1), "nest", ((v, lo, hi), own, inner, plan)))
+        return min(options, key=lambda p: p.cost)
+
+    def outermost(self, e, k):
+        """The same reduction with its k-th variable in the outermost loop: (loop, conditions on it alone, the rest)."""
+        _, kind, binders, conditions, body, _ = e
+        v, lo, hi = binders[k]
+        rest = binders[:k] + binders[k + 1:]
+        names = {b[0] for b in rest}
+        ranges = {w: (a, b) for w, a, b in binders[:k]}
+        low, high = (lo, hi) if not (free(lo) | free(hi)) & names else (bound(lo, ranges, False), bound(hi, ranges, True))
+        if low is None or high is None or (free(low) | free(high)) & (names | {v}):
+            return None
+        extra = [] if (low, high) == (lo, hi) else [("le", lo, ("var", v)), ("lt", ("var", v), hi)]
+        every = [*extra, *conditions]
+        own = [c for c in every if not free(c) & names]
+        return (v, tidy(low), tidy(high)), own, reduction(kind, rest, [c for c in every if free(c) & names], body)
+
+    def separate(self, e):
+        """Split a reduction into independent ones, when no condition and no value ties their variables together."""
+        _, kind, binders, conditions, body, _ = e
+        names = [b[0] for b in binders]
+        ties = [free(c) for c in conditions] + [frozenset({v}) | free(lo) | free(hi) for v, lo, hi in binders]
+        if kind == "sum" and self.g.type(body) == "int":
+            p = poly(body)
+            if len(p) != 1:
+                return None
+            (m, c), = p.items()
+            factors = [{(a,): 1} for a in m]
+        elif kind in ("min", "max") and self.g.type(body) == "int":
+            factors, c = [{m: k} for m, k in poly(body).items()], 1
+        elif kind == "any":
+            factors, c, conditions = [], 1, [*conditions, body]
+            ties = [free(x) for x in conditions] + ties[len(e[3]):]
+        else:
+            return None
+        ties += [free(expression(f)) for f in factors]
+        group = {n: n for n in names}
+
+        def root(n):
+            while group[n] != n:
+                n = group[n]
+            return n
+        for t in ties:
+            t = [n for n in names if n in t]
+            for n in t[1:]:
+                group[root(n)] = root(t[0])
+        roots = list(dict.fromkeys(root(n) for n in names))
+        if len(roots) < 2:
+            return None
+        out = []
+        for i, r in enumerate(roots):
+            mine = {n for n in names if root(n) == r}
+            conds = [x for x in conditions if free(x) & mine or i == 0 and not free(x) & set(names)]
+            own = [f for f in factors if free(expression(f)) & mine or i == 0 and not free(expression(f)) & set(names)]
+            if kind == "sum":
+                value = expression(fold(product, own, {(): c if i == 0 else 1}))
+            elif kind == "any":
+                value = TRUE
+            else:
+                value = expression(fold(combine, own, {}))
+            out.append(reduction(kind, [b for b in binders if b[0] in mine], conds, value))
+        return out
+
+    # --- one variable: which question to ask --------------------------------------------------------------------------
+
+    def ask(self, e, context):
+        _, kind, ((v, lo, hi),), conditions, body, _ = e
+        others = frozenset(c[0] for c in context)
+        if not free(e) & others:
+            raise NoPlan("it is asked only once")
+        if constant(poly(tidy(("sub", hi, lo)))) is not None and constant(poly(tidy(("sub", hi, lo)))) <= 16:
+            raise NoPlan("it runs over a few items only")
+        if kind == "any":
+            conditions, body = (*conditions, body), ONE
+        float_values = self.g.type(body) == "float"
+        ways = [[("lt", combine(poly(lo), poly(("add", ("var", v), ONE)), -1)), ("lt", combine(poly(("var", v)), poly(hi), -1))]]
+        for c in conditions:
+            ways = [w + a for w in ways for a in alternatives(c)]
+            if len(ways) > MANY:
+                raise NoPlan("its conditions have too many cases")
+        value = None if float_values else poly(body)
+        cases = [c for w in ways for c in self.settle(w, value, v, others)]
+        if len(cases) > MANY:
+            raise NoPlan("its value has too many cases")
+        asked = []
+        for tests, value in cases:
+            if any(t == ("eq", {}) for t in tests):
+                tests = [t for t in tests if t != ("eq", {})]
+            if any(t[0] != "is" and constant(t[1]) is not None and not (constant(t[1]) < 0 if t[0] == "lt" else constant(t[1]) == 0) for t in tests):
+                continue
+            asked.append(self.question(kind, v, tests, value, body if float_values else None, others, context))
+        return Plan(max((q[0] for q in asked), default=0.0), "ask", (v, asked))
+
+    def settle(self, tests, value, v, others):
+        """Split where abs, min, max or if mix the inner variable with outer ones, so that each case is plain arithmetic."""
+        atoms = [a for t in tests for a in parts(t)] + ([a for m in value for a in m] if value is not None else [])
+        for a in atoms:
+            if a[0] in PIECEWISE and v in free(a) and free(a) & others and a[0] in PIECEWISE:
+                if a[0] == "abs":
+                    test, yes, no = ("le", ZERO, a[1]), poly(a[1]), scale(poly(a[1]), -1)
+                elif a[0] == "if":
+                    test, yes, no = a[1], poly(a[2]), poly(a[3])
+                else:
+                    test = ("le", a[1], a[2]) if a[0] == "min2" else ("le", a[2], a[1])
+                    yes, no = poly(a[1]), poly(a[2])
+                out = []
+                for truth, new in ((True, yes), (False, no)):
+                    for more in alternatives(test, truth):
+                        out += self.settle([replace(t, a, new) for t in tests] + more, _swap(value, a, new) if value is not None else None, v, others)
+                        if len(out) > MANY:
+                            raise NoPlan("its value has too many cases")
+                return out
+        return [(tests, value)]
+
+    def mixed(self, e, v, others):
+        return v in free(e) and bool(free(e) & others)
+
+    def reindex(self, tests, value, v, others):
+        """a[i - k] for k in range(...) is a[j] for j around i: count along the list itself."""
+        atoms = [a for t in tests for a in parts(t)] + ([a for m in value for a in m] if value is not None else [])
+        tangled = [a for a in atoms if a[0] in ("get", "call") and self.mixed(a, v, others)]
+        for a in tangled:
+            for x in a[2:]:
+                p = poly(x)
+                c = p.get((("var", v),))
+                rest = {m: k for m, k in p.items() if m != (("var", v),)}
+                if c not in (1, -1) or v in free(expression(rest)):
+                    continue
+                new = scale(combine({(("var", v),): 1}, rest, -1), c)  # v = c * (new v - rest)
+                back = {v: expression(new)}
+                moved = [("is", tidy(substitute(t[1], back)), t[2]) if t[0] == "is" else (t[0], poly(tidy(substitute(expression(t[1]), back)))) for t in tests]
+                shifted = poly(tidy(substitute(expression(value), back))) if value is not None else None
+                atoms = [b for t in moved for b in parts(t)] + ([b for m in shifted for b in m] if shifted is not None else [])
+                if not any(b[0] in ("get", "call") and self.mixed(b, v, others) for b in atoms):
+                    return moved, shifted
+        return tests, value
+
+    def question(self, kind, v, tests, value, float_body, others, context):
+        """(cost, method, piece, ...) for one case of a reduction."""
+        if value is not None:
+            conv = self.convolution(kind, v, tests, value, others, context)
+            if conv:
+                return conv
+            tests, value = self.reindex(tests, value, v, others)
+        filters, guards, groups, keys = [], [], [], {}
+        me = ("var", v)
+        for t in tests:
+            if t[0] == "is":
+                if self.mixed(t[1], v, others):
+                    raise NoPlan(f"the test {show(t[1])} ties the two sides together")
+                (filters if v in free(t[1]) else guards).append(t[1] if t[2] else ("not", t[1]))
+                continue
+            t = self.unwrap(t, v, others, guards)
+            inner, outer = {}, {}
+            for m, c in t[1].items():
+                f = frozenset().union(*map(free, m)) if m else frozenset()
+                if v in f and f & others:
+                    raise NoPlan(f"{show(expression({m: c}))} ties the two sides of a condition together")
+                (inner if v in f else outer)[m] = c
+            plain = ("lt" if t[0] == "lt" else "eq", expression(t[1]), ZERO)
+            if not inner:
+                guards.append(plain)
+                continue
+            if not free(expression(outer)) & others and expression(inner) != me and expression(scale(inner, -1)) != me:
+                filters.append(plain)
+                continue
+            first = min(inner, key=repr)
+            sign = 1 if inner[first] > 0 else -1
+            key, other = scale(inner, sign), scale(outer, -sign)  # key < other, or key > other when sign is -1
+            size = fold(gcd, key.values())
+            if t[0] == "eq":
+                if expression(key) == me:
+                    low, high = keys.setdefault(me, ([], []))
+                    low.append(expression(other))
+                    high.append(expression(combine(other, {(): 1})))
+                else:
+                    groups.append((expression(key), expression(other)))
+                continue
+            low, high = keys.setdefault(expression({m: c // size for m, c in key.items()}), ([], []))
+            if sign > 0:  # size * key < other
+                high.append(expression(other) if size == 1 else ("add", ("floordiv", ("sub", expression(other), ONE), ("int", size)), ONE))
+            else:
+                low.append(expression(combine(other, {(): 1})) if size == 1 else ("add", ("floordiv", expression(other), ("int", size)), ONE))
+        ranges = {w: (a, b) for w, a, b in context}
+        lows, highs = keys.pop(me, ([], []))
+        ends = [bound(x, ranges, False) for x in lows], [bound(x, ranges, True) for x in highs]
+        ends = [[x for x in side if x is not None] for side in ends]
+        if not all(ends):
+            raise NoPlan("how far it runs cannot be told in advance")
+        place = [x for x in lows if free(x) & others], [x for x in highs if free(x) & others]
+        piece = Piece(tuple(filters), tuple(guards), tuple(groups), keys, None, tidy(joined(ends[0], "max2")), tidy(joined(ends[1], "min2")))
+        keys = {k: (tidy(joined(a, "max2")) if a else None, tidy(joined(b, "min2")) if b else None) for k, (a, b) in keys.items()}
+        window = (tidy(joined(place[0], "max2")) if place[0] else None, tidy(joined(place[1], "min2")) if place[1] else None)
+        values = self.values(kind, value, float_body, v, others)
+        growing = [n for n in tables(reduction("sum", [], [*filters, *(f for f, _ in groups), *keys], TRUE)) if n in self.g.building]
+        fresh = [n for x in values[1] for n in tables(x) if n in self.g.building]
+        if growing:
+            raise NoPlan("its conditions depend on results that are still being computed")
+        return self.method(kind, v, piece._replace(keys=keys, body=values), window, bool(fresh), others, context)
+
+    def unwrap(self, t, v, others, guards):
+        """(f(j) + g(i)) % m == r asks for f(j) % m == (r - g(i)) % m."""
+        if t[0] != "eq":
+            return t
+        for m, c in t[1].items():
+            if len(m) == 1 and m[0][0] == "mod" and abs(c) == 1 and self.mixed(m[0], v, others) and m[0][2][0] == "int" and m[0][2][1] > 0:
+                size = m[0][2]
+                rest = expression(scale({k: x for k, x in t[1].items() if k != m}, -c))
+                if self.mixed(rest, v, others):
+                    return t
+                inner = {k: x for k, x in poly(m[0][1]).items() if v in free(expression({k: x}))}
+                outer = combine(poly(m[0][1]), inner, -1)
+                if free(expression(inner)) & others or v in free(rest):
+                    return t
+                guards += [("le", ZERO, rest), ("lt", rest, size)]
+                return "eq", combine(poly(("mod", expression(inner), size)), poly(("mod", expression(combine(poly(rest), outer, -1)), size)), -1)
+        return t
+
+    def values(self, kind, value, float_body, v, others):
+        """Take the value apart: (form, what each point keeps, what the asker adds or multiplies)."""
+        if value is None:
+            if self.mixed(float_body, v, others):
+                raise NoPlan(f"the value {show(float_body)} ties the two sides together")
+            return "plain", (float_body,), (None,)
+        if kind in ("sum", "any"):
+            terms = {}
+            for m, c in value.items():
+                mine = tuple(a for a in m if v in free(a))
+                if any(free(a) & others for a in mine):
+                    raise NoPlan(f"the value {show(expression({m: c}))} ties the two sides together")
+                rest = tuple(a for a in m if v not in free(a))
+                terms[rest] = combine(terms.get(rest, {}), {mine: c})
+            return "plain", tuple(expression(p) for p in terms.values()), tuple(expression({m: 1}) for m in terms)
+        inner, outer, both = {}, {}, {}
+        for m, c in value.items():
+            f = frozenset().union(*map(free, m)) if m else frozenset()
+            (both if v in f and f & others else inner if v in f else outer)[m] = c
+        if not both:
+            return "plain", (expression(inner),), (expression(outer),)
+        by_outer, by_inner = {}, {}
+        for m, c in both.items():
+            mine, rest = tuple(a for a in m if v in free(a)), tuple(a for a in m if v not in free(a))
+            if any(free(a) & others for a in mine):
+                raise NoPlan(f"the value {show(expression({m: c}))} ties the two sides together")
+            by_outer[rest] = combine(by_outer.get(rest, {}), {mine: c})
+            by_inner[mine] = combine(by_inner.get(mine, {}), {rest: c})
+        if len(by_outer) == 1:
+            (x, slope), = by_outer.items()
+            return "lines", (expression(slope), expression(inner)), (expression({x: 1}), expression(outer))
+        if len(by_inner) == 1:
+            (q, x), = by_inner.items()
+            return "lines", (expression({q: 1}), expression(inner)), (expression(x), expression(outer))
+        raise NoPlan("its value multiplies the two sides in more than one way")
+
+    def method(self, kind, v, piece, window, fresh, others, context):
+        low, high = window
+        form = piece.body[0]
+        two = len(piece.keys) + bool(low or high)
+        steady = self.steady(low, high, fresh)  # the loop whose steps let points arrive in order
+        if form == "lines":
+            if piece.keys or piece.groups:
+                raise NoPlan("lines with a further condition")
+            if not (low or high) and not fresh:
+                return 0.2, "lines", piece, window, None
+            if steady and not (low and high):
+                return 0.2, "lines", piece, window, steady
+            raise NoPlan("lines within a moving window")
+        if not fresh:
+            if two <= 1:
+                return 0.1, "sorted", piece, window, None
+            if two == 2 and kind in ("sum", "any") and "float" not in map(self.g.type, piece.body[1]):
+                return 0.15, "wavelet", piece, window, None
+        floats = kind == "sum" and "float" in map(self.g.type, piece.body[1])
+        if steady and len(piece.keys) <= 1 and not (piece.keys and low and high) and not (floats and (piece.keys or low and high)):
+            return 0.12 if piece.keys or low and high or piece.groups else 0.05, "arrive", piece, window, steady
+        if fresh:
+            raise NoPlan("it needs results that are still being computed, in an order that gives no shortcut")
+        raise NoPlan("it has more than two ranges to satisfy at once" if two > 2 else "min or max over two ranges at once")
+
+    def steady(self, low, high, fresh):
+        """A loop variable i such that the window's moving end is i plus a constant and moves the way i does."""
+        for l in self.g.loops:
+            end = high if l.up else low
+            if end is not None:
+                rest = combine(poly(end), poly(("var", l.var)), -1)
+                if constant(rest) is not None:
+                    c = constant(rest)
+                    if fresh and (l.var not in self.g.building_vars or (c > 0 if l.up else c < 1)):
+                        continue
+                    return l
+        return None
+
+    # --- running a plan -----------------------------------------------------------------------------------------------
+
+    def run(self, plan, e, context, total):
+        g = self.g
+        _, kind, binders, conditions, body, _ = e
+        if plan.how == "nest":
+            (v, lo, hi), own, inner, deeper = plan.data
+            g.open(v, lo, hi)
+            inside = (*context, (v, lo, hi))
+            for c in own:
+                g.put(f"if (!{g.ex(c, inside)}) continue;")
+            part = g.accumulator(inner)
+            if not self.into(inner, inside, part):
+                g.loop(inner, inside, part)
+            g.merge(total, part)
+            g.close()
+            self.note(e, f"loop over {plain_name(v)} outermost", plan.cost)
+        elif plan.how == "split":
+            made = []
+            for x, _ in plan.data:
+                part = g.accumulator(x)
+                if not self.into(x, context, part):
+                    g.loop(x, context, part)
+                made.append(part)
+            g.combine(total, made)
+            self.note(e, "independent parts, each computed on its own", plan.cost)
+        elif plan.how == "ask":
+            v, asked = plan.data
+            for q in asked:
+                getattr(self, "ask_" + q[1])(kind, v, q, context, total)
+            text = "; ".join(dict.fromkeys(self.describe(q) for q in asked))
+            self.note(e, text, plan.cost)
+        else:
+            g.loop(e, context, total)
+
+    def describe(self, q):
+        _, method, piece, window, _ = q
+        keys = [show(k) for k in piece.keys]
+        by = " grouped by " + ", ".join(show(f) for f, _ in piece.groups) if piece.groups else ""
+        if method == "convolution":
+            return "convolution by number-theoretic transform"
+        if method == "lines":
+            return "lines in a Li Chao tree" + (", added as the loop advances" if q[4] else "")
+        if method == "sorted":
+            return ("sorted by " + keys[0] if keys else "running totals along the list" if window != (None, None) else "one total") + by
+        if method == "wavelet":
+            return "wavelet matrix over " + " and ".join(keys or ["position"]) + ("" if len(keys) == 2 else " and position") + by
+        if keys:
+            return f"sweep, with a tree over {keys[0]}" + by
+        return ("sweep, with a tree over positions" if None not in window else "running value, updated as the loop advances") + by
+
+    def guarded(self, piece, context):
+        """Open an if for the conditions on the outer side; returns how many braces to close."""
+        for c in piece.guards:
+            self.g.put(f"if ({self.g.ex(c, context)}) {{")
+        return "}" * len(piece.guards)
+
+    def scan(self, v, piece, before, body, own=None):
+        """Lines that run over all points of a piece; `body` writes what happens to each one."""
+        g = self.g
+        lines, bad = [], g.fresh("bad")
+        loops, g.loops = g.loops, []
+        with g.Into(g, lines, own or bad):
+            g.put("{")
+            low, high = g.ex(piece.low), g.ex(piece.high)
+            g.put(f"i64 many = {high} > {low} ? {high} - {low} : 0; if (many > {1 << 34}) {g.fail('E_MEMORY')}")
+            before()
+            g.open(v, piece.low, piece.high, low, high)
+            context = ((v, piece.low, piece.high),)
+            for c in piece.filters:
+                g.put(f"if (!{g.ex(c, context)}) continue;")
+            body(context)
+            g.close()
+        g.loops = loops
+        return lines, bad
+
+    def index(self, v, piece, key, extra=()):
+        """The points of a piece sorted by group and key, with one array for each extra value. Built once, before the statement."""
+        g = self.g
+        made = ("index", piece.filters, tuple(f for f, _ in piece.groups), key, piece.low, piece.high, extra)
+        # The inner variable has another name in each reduction.
+        made = tidy_names(made, v)
+        if made in self.made:
+            return self.made[made]
+        x = g.fresh("x")
+        width = len(piece.groups)
+        types = ["f64" if g.type(e) == "float" else "i64" for e in extra]
+        g.prologue.append([f"Index *{x} = NULL; int {x}_bad = 0;", *(f"{t} *{x}_v{k} = NULL;" for k, t in enumerate(types))])
+
+        def before():
+            g.put(f"{x} = index_new({width}, {int(key is not None)}, many);", *(f"{x}_v{k} = get(many * 8);" for k in range(len(extra))))
+
+        def body(context):
+            if width:
+                fs = ", ".join(g.ex(f, context) for f, _ in piece.groups)
+                g.put(f"i64 {x}_g[] = {{{fs}}}; {x}->group[{x}->n] = index_group({x}, {x}_g);")
+            if key is not None:
+                g.put(f"{x}->raw[{x}->n] = {g.ex(key, context)};")
+            for k, e in enumerate(extra):
+                g.put(f"{x}_v{k}[{x}->n] = {g.ex(e, context)};")
+            g.put(f"{x}->n++;")
+        lines, bad = self.scan(v, piece, before, body)
+        lines += [f"index_finish({x});", "}", f"if (0) {{ {bad}: {x}_bad = 1; error = OK; }}"]
+        g.prologue.append(lines)
+        self.made[made] = x
+        return x
+
+    def find(self, x, piece, low, high, context):
+        """Positions l..r of the points that answer a question."""
+        g = self.g
+        l, r = g.fresh("l"), g.fresh("r")
+        g.put(f"if ({x}_bad) goto {g.label};")
+        a = g.ex(low, context) if low else "I64_MIN"
+        b = g.ex(high, context) if high else "I64_MAX"
+        gs = "NULL"
+        if piece.groups:
+            gs = g.fresh("g")
+            values = ", ".join(g.ex(o, context) for _, o in piece.groups)
+            g.put(f"i64 {gs}[] = {{{values}}};")
+        g.put(f"i64 {l}, {r}; index_range({x}, {gs}, {a}, {b}, &{l}, &{r});")
+        return l, r
+
+    def ask_sorted(self, kind, v, q, context, total):
+        g = self.g
+        _, _, piece, (low, high), _ = q
+        (key, (a, b)), = piece.keys.items() or [(None, (None, None))]
+        if low or high:
+            key, a, b = ("var", v), low, high
+        close = self.guarded(piece, context)
+        _, mine, theirs = piece.body
+        if kind in ("sum", "any"):
+            kept = tuple(e for e in mine if e[0] != "int")
+            x = self.index(v, piece, key, kept)
+            l, r = self.find(x, piece, a, b, context)
+            for e, o in zip(mine, theirs):
+                if e[0] == "int":
+                    g.add_product(total, f"({r} - {l})", e, o, context)
+                    continue
+                k = kept.index(e)
+                floats = g.type(e) == "float"
+                p = self.derived(x, f"p{k}", ("Two *", f"prefix_twos({x}->n, {x}_v{k}, {x}->order)") if floats else ("i128 *", f"prefix_sums({x}->n, {x}_v{k}, {x}->order)"))
+                if floats:
+                    g.put(f"{total.name} += two_minus({p}[{r}], {p}[{l}]);")
+                else:
+                    g.add_product(total, f"({p}[{r}] - {p}[{l}])", ONE, o, context)
+        else:
+            x = self.index(v, piece, key, mine)
+            l, r = self.find(x, piece, a, b, context)
+            t = "f64" if g.type(mine[0]) == "float" else "i64"
+            name = f"{kind}_{t}"
+            g.put(f"if ({l} < {r}) {{")
+            if a is None or b is None:
+                p = self.derived(x, f"{kind}_{'run' if a is None else 'back'}", (f"{t} *", f"run_{name}({x}, {x}_v0, {int(a is not None)})"))
+                got = f"{p}[{r} - 1]" if a is None else f"{p}[{l}]"
+            else:
+                p = self.derived(x, f"{kind}_best", (f"{t} **", f"sparse_{name}({x}, {x}_v0)"))
+                got = f"best_{name}({p}, {l}, {r})"
+            self.offer(total, got, theirs[0], t, context)
+            g.put("}")
+        g.put(close)
+
+    def offer(self, total, got, outer, t, context):
+        """A candidate for min or max, plus the asker's own part of the value."""
+        g = self.g
+        x = g.let(t, got)
+        if outer and outer != ZERO:
+            y = g.ex(outer, context)
+            z = g.fresh()
+            g.put(f"i64 {z}; if (__builtin_add_overflow({x}, {y}, &{z})) goto {g.label};")
+            x = z
+        g.add(total, x)
+
+    def derived(self, x, name, how):
+        """Something computed from an index right after it is built, once."""
+        ctype, value = how
+        key = (x, name)
+        if key not in self.made:
+            self.made[key] = f"{x}_{name}"
+            self.g.prologue.append([f"{ctype}{x}_{name} = NULL; if (!{x}_bad) {x}_{name} = {value};"])
+        return self.made[key]
+
+    def ask_wavelet(self, kind, v, q, context, total):
+        g = self.g
+        _, _, piece, (low, high), _ = q
+        keys = list(piece.keys.items())
+        if low or high:
+            keys.insert(0, (("var", v), (low, high)))
+        (first, (a, b)), (second, (c, d)) = keys
+        close = self.guarded(piece, context)
+        _, mine, theirs = piece.body
+        kept = tuple(e for e in mine if e[0] != "int")
+        x = self.index(v, piece, first, (second, *kept))
+        w = f"{x}_wave"
+        if (x, "wave") not in self.made:
+            self.made[x, "wave"] = w
+            values = ", ".join(f"{x}_v{k + 1}" for k in range(len(kept)))
+            g.prologue.append([f"Wave *{w} = NULL; if (!{x}_bad) {{ i64 *values[] = {{{values or 'NULL'}}}; {w} = wave_new({x}->n, {x}_v0, {x}->order, {len(kept)}, values, &{x}_bad); }}"])
+        l, r = self.find(x, piece, a, b, context)
+        lo, hi = g.ex(c, context) if c else "I64_MIN", g.ex(d, context) if d else "I64_MAX"
+        for e, o in zip(mine, theirs):
+            term = -1 if e[0] == "int" else kept.index(e)
+            g.add_product(total, f"wave_range({w}, {l}, {r}, {lo}, {hi}, {term})", e if e[0] == "int" else ONE, o, context)
+        g.put(close)
+
+    def arrivals(self, v, piece, loop, window, setup, body):
+        """Points enter as `loop` advances. Writes the set-up before the loop and the catching-up here."""
+        g = self.g
+        s = g.fresh("next")
+        low, high = window
+        end = high if loop.up else low
+        lines = []
+        loops, g.loops = g.loops, []
+        with g.Into(g, lines, f"{s}_out"):
+            first, last = g.ex(piece.low), g.ex(piece.high)
+            g.put(f"i64 {s}_low = {first}, {s}_high = {last}, {s} = {f'{s}_low' if loop.up else f'{s}_high - 1'}; int {s}_bad = 0;",
+                  f"i64 {s}_many = {s}_high > {s}_low ? {s}_high - {s}_low : 0;")
+            setup(s)
+            g.put(f"if (0) {{ {s}_out: {s}_bad = 1; error = OK; }}")
+        # Declared before anything can jump over it.
+        loop.before.append(lines)
+        g.loops = loops
+        stop = g.ex(end, ((loop.var, loop.low, loop.high),))
+        bad, skip = g.fresh("bad"), g.fresh("skip")
+        g.put(f"if ({s}_bad) goto {g.label};")
+        g.put(f"for (; {s} < {stop} && {s} < {s}_high; {s}++) {{" if loop.up else f"for (; {s} >= {stop} && {s} >= {s}_low; {s}--) {{", f"i64 {v} = {s};")
+        saved, g.loops = g.loops, [*g.loops, Loop(v, piece.low, piece.high, True, [])]
+        with g.Into(g, g.lines, bad):
+            context = ((v, piece.low, piece.high),)
+            for c in piece.filters:
+                g.put(f"if (!{g.ex(c, context)}) goto {skip};")
+            body(s, context)
+        if g.loops[-1].before:
+            raise AssertionError("a loop inside an arriving point")
+        g.loops = saved
+        g.put(f"{skip}: continue;", f"{bad}: {s}_bad = 1; error = OK; goto {g.label};", "}")
+        return s
+
+    def ask_arrive(self, kind, v, q, context, total):
+        """Points become available while the outer loop runs, possibly with values computed a moment ago."""
+        g = self.g
+        _, _, piece, (low, high), loop = q
+        _, mine, theirs = piece.body
+        close = self.guarded(piece, context)
+        summing = kind in ("sum", "any")
+        types = ["f64" if g.type(e) == "float" else "i64" for e in mine]
+        if low and high and piece.groups:  # a window within a group: sort each group by position
+            piece = piece._replace(keys={("var", v): (low, high)})
+        position = low is not None and high is not None and not piece.groups  # a window: positions are places in the list
+        ranked = bool(piece.keys)
+        x = None
+        if ranked or piece.groups:
+            (key, (a, b)), = piece.keys.items() or [(None, (None, None))]
+            x = self.index(v, piece, key, (("var", v),))
+            self.places(x)
+        cells = [g.fresh("cell") for _ in mine]
+
+        def setup(s):
+            for k, t in zip(cells, types):
+                size = f"{x}->n" if ranked else f"{x}->groups" if x else f"{s}_many"
+                if x:
+                    g.put(f"if ({x}_bad) {s}_bad = 1;")
+                    size = f"({x}_bad ? 0 : {size})"
+                if ranked or position:
+                    if summing:
+                        g.put(f"Fenwick *{k} = fenwick_new({size});")
+                    else:
+                        g.put(f"Tree_{kind}_{t} *{k} = tree_new_{kind}_{t}({size});")
+                elif x:
+                    g.put(f"{'i128' if summing and t == 'i64' else t} *{k} = zeroed({size} * 16); uint8_t *{k}_any = zeroed({size});")
+                else:
+                    g.put(f"{'i128' if summing and t == 'i64' else t} {k} = 0; int {k}_any = 0;")
+
+        def body(s, inner):
+            at = f"{v} - {s}_low"
+            if x:
+                at = g.let("i64", f"{x}_place[{v} - {x}_first]")
+                g.put(f"if ({at} < 0) goto {g.label};")
+            for k, t, e in zip(cells, types, mine):
+                y = g.ex(e, inner)
+                if ranked or position:
+                    g.put(f"fenwick_add({k}, {at}, {y});" if summing else f"tree_add_{kind}_{t}({k}, {at}, {y});")
+                    continue
+                cell, seen = (f"{k}[{x}->group[{x}_point[{v} - {x}_first]]]", f"{k}_any[{x}->group[{x}_point[{v} - {x}_first]]]") if x else (k, f"{k}_any")
+                g.put(f"{cell} += {y};" if summing else f"if (!{seen} || {y} {'<' if kind == 'min' else '>'} {cell}) {cell} = {y};", f"{seen} = 1;")
+        s = self.arrivals(v, piece, loop, (low, high), setup, body)
+        if ranked:
+            l, r = self.find(x, piece, a, b, context)
+        elif position:
+            l = g.let("i64", f"{g.ex(low, context) if low else 'I64_MIN'}")
+            r = g.let("i64", f"{g.ex(high, context) if high else 'I64_MAX'}")
+            g.put(f"{l} = {l} < {s}_low ? 0 : {l} - {s}_low; {r} = {r} > {s}_high ? {s}_many : {r} - {s}_low; if ({l} > {r}) {l} = {r} = 0;", f"if ({r} < 0) {l} = {r} = 0;")
+        elif x:
+            gs, i = g.fresh("g"), g.fresh("spot")
+            values = ", ".join(g.ex(o, context) for _, o in piece.groups)
+            g.put(f"if ({x}_bad) goto {g.label};", f"i64 {gs}[] = {{{values}}}; i64 *{i} = memo_find(&{x}->ids, {gs});", f"if ({i}) {{")
+            close = "}" + close
+        for k, t, e, o in zip(cells, types, mine, theirs):
+            if ranked or position:
+                if summing:
+                    g.add_product(total, f"fenwick_sum({k}, {l}, {r})", ONE, o, context)
+                else:
+                    y = g.fresh()
+                    g.put(f"{t} {y}; if ({l} < {r} && tree_best_{kind}_{t}({k}, {l}, {r}, &{y})) {{")
+                    self.offer(total, y, o, t, context)
+                    g.put("}")
+                continue
+            cell, seen = (f"{k}[*{i}]", f"{k}_any[*{i}]") if x else (k, f"{k}_any")
+            if summing:
+                if t == "f64":
+                    g.put(f"{total.name} += {cell};")
+                else:
+                    g.add_product(total, cell, ONE, o, context)
+            else:
+                g.put(f"if ({seen}) {{")
+                self.offer(total, cell, o, t, context)
+                g.put("}")
+        g.put(close)
+
+    def places(self, x):
+        """For each value of the inner variable: its sorted position and its point number, or -1."""
+        if (x, "place") in self.made:
+            return
+        self.made[x, "place"] = True
+        self.g.prologue.append([
+            f"i64 {x}_first = 0, *{x}_place = NULL, *{x}_point = NULL;",
+            f"if (!{x}_bad && {x}->n) {{ i64 n = {x}->n; {x}_first = {x}_v0[0]; i64 span = {x}_v0[n - 1] - {x}_first + 1; {x}_place = get(span * 8); {x}_point = get(span * 8);",
+            f"memset({x}_place, 255, span * 8); memset({x}_point, 255, span * 8);",
+            f"for (i64 i = 0; i < n; i++) {{ {x}_place[{x}_v0[{x}->order[i]] - {x}_first] = i; {x}_point[{x}_v0[i] - {x}_first] = i; }} }}"])
+
+    def ask_lines(self, kind, v, q, context, total):
+        g = self.g
+        _, _, piece, window, loop = q
+        _, (slope, start), (at, outer) = piece.body
+        close = self.guarded(piece, context)
+        sign = "" if kind == "min" else "-"
+        ranges = {w: (a, b) for w, a, b in context}
+        t = g.fresh("lines")
+
+        def add(inner):
+            m, c = g.ex(slope, inner), g.ex(start, inner)
+            g.put(f"if ({m} == I64_MIN || {c} == I64_MIN) {g.fail('E_OVERFLOW')}", f"lines_add({t}, {sign}{m}, {sign}{c});")
+        span = "lines_new(-((i64)1 << 62), (i64)1 << 62)"
+        if loop is None:
+            g.prologue.append([f"Lines *{t} = NULL; int {t}_bad = 0;"])
+            lines, bad = self.scan(v, piece, lambda: g.put(f"{t} = {span};"), add)
+            g.prologue.append([*lines, "}", f"if (0) {{ {bad}: {t}_bad = 1; error = OK; }}"])
+            g.put(f"if ({t}_bad) goto {g.label};")
+        else:
+            self.arrivals(v, piece, loop, window, lambda s: g.put(f"Lines *{t} = {span};"), lambda s, inner: add(inner))
+        del ranges
+        x, y = g.ex(at, context), g.fresh()
+        g.put(f"i128 {y}; if ({x} > ((i64)1 << 62) || {x} < -((i64)1 << 62)) goto {g.label};", f"if (lines_best({t}, {x}, &{y})) {{")
+        if outer != ZERO:
+            g.put(f"{y} {'+' if kind == 'min' else '-'}= {g.ex(outer, context)};")
+        g.put(f"{y} = {sign}{y}; if ({y} > I64_MAX || {y} < I64_MIN) goto {g.label};")
+        g.add(total, g.let("i64", f"(i64){y}"))
+        g.put("}", close)
+
+    # --- convolution --------------------------------------------------------------------------------------------------
+
+    def convolution(self, kind, v, tests, value, others, context):
+        """A sum of a[j] * b[i - j] or a[j] * b[i + j] over j."""
+        if kind != "sum" or len(value) != 1:
+            return None
+        (m, c), = value.items()
+        both = [a for a in m if self.mixed(a, v, others)]
+        if not both or any(a[0] != "get" or len(a) != 3 for a in both):
+            return None
+        me = (("var", v),)
+        first = poly(both[0][2])
+        turn = first.get(me)
+        shift = {k: x for k, x in first.items() if k != me}
+        if turn not in (1, -1) or v in free(expression(shift)) or any(poly(a[2]) != first for a in both):
+            return None
+        mine = [a for a in m if v in free(a) and a not in both]
+        if not mine or any(free(a) & others for a in mine) or any(n in self.g.building for a in m for n in tables(a)):
+            return None
+        s = self.g.fresh("s")
+        left, right, guards = [], [], []
+        for t in tests:
+            if t[0] == "is":
+                f = free(t[1])
+                if v in f and f & others:
+                    return None
+                (left if v in f else guards).append(t[1] if t[2] else ("not", t[1]))
+                continue
+            p, op = t[1], "lt" if t[0] == "lt" else "eq"
+            e = expression(p)
+            if v not in free(e):
+                guards.append((op, e, ZERO))
+            elif not free(e) & others:
+                left.append((op, e, ZERO))
+            else:  # must be about j + shift alone
+                k = p.get(me, 0)
+                rest = combine(p, scale(first, k * turn), -1)
+                if v in free(expression(rest)) or free(expression(rest)) & others:
+                    return None
+                right.append((op, expression(combine(scale({(("var", s),): 1}, k * turn), rest)), ZERO))
+        ranges = {w: (a, b) for w, a, b in context}
+        ends = bound(expression(shift), ranges, False), bound(expression(shift), ranges, True)
+        if None in ends:
+            return None
+        # The inner variable's own range comes from its tests; without an end in sight there is no plan.
+        lows, highs = [], []
+        for op, e, _ in left:
+            p = poly(e)
+            rest = {k: x for k, x in p.items() if k != me}
+            if op == "lt" and p.get(me) in (1, -1) and v not in free(expression(rest)):
+                (highs if p[me] == 1 else lows).append(expression(scale(rest, -1)) if p[me] == 1 else expression(combine(rest, {(): 1})))
+        for op, e, _ in right:  # s = turn * j + shift
+            p = poly(e)
+            rest = {k: x for k, x in p.items() if k != (("var", s),)}
+            if op != "lt" or abs(p.get((("var", s),), 0)) != 1:
+                continue
+            up = p[(("var", s),)] == 1
+            end = expression(scale(rest, -1)) if up else expression(combine(rest, {(): 1}))
+            if turn == 1:
+                (highs if up else lows).append(("sub", end, ends[0]) if up else ("sub", end, ends[1]))
+            else:
+                (lows if up else highs).append(("add", ("sub", ends[0], end), ONE) if up else ("add", ("sub", ends[1], end), ONE))
+        if not lows or not highs:
+            return None
+        low, high = tidy(joined(lows, "max2")), tidy(joined(highs, "min2"))
+        outer = expression({tuple(a for a in m if v not in free(a)): c})
+        factor = expression({tuple(mine): 1})
+        other = expression({tuple(("get", a[1], ("var", s)) for a in both): 1})
+        piece = Piece(tuple(left), tuple(guards), (), {}, (factor, other, outer, right, s, turn, expression(shift), ends), low, high)
+        return 0.1, "convolution", piece, (None, None), None
+
+    def ask_convolution(self, kind, v, q, context, total):
+        g = self.g
+        piece = q[2]
+        factor, other, outer, right, s, turn, shift, (least, most) = piece.body
+        made = ("convolution", tidy_names((piece.filters, factor, piece.low, piece.high), v), tidy_names((tuple(right), other), s), turn, least, most)
+        close = self.guarded(piece, context)
+        if made not in self.made:
+            y = g.fresh("conv")
+            g.prologue.append([f"i64 *{y} = NULL, {y}_low = 0, {y}_n = 0; int {y}_bad = 0;"])
+
+            def before():
+                g.put(f"i64 {y}_from = {g.ex(piece.low)}; i64 *{y}_a = zeroed(many * 8), {y}_many = many;")
+            lines, bad = self.scan(v, piece, before, lambda inner: g.put(f"{y}_a[{v} - {y}_from] = {g.ex(factor, inner)};"))
+            with g.Into(g, lines, bad):
+                a, b = g.ex(least), g.ex(most)
+                # s = turn * j + shift covers this range:
+                g.put(f"{y}_low = {a}; {y}_n = {b} - {a} + 1;",
+                      f"i64 {y}_s0 = " + (f"{y}_from + {a}" if turn == 1 else f"{a} - ({y}_from + {y}_many - 1)") + ";",
+                      f"i64 {y}_sn = {y}_n > 0 && {y}_many > 0 ? {y}_n + {y}_many - 1 : 0; i64 *{y}_b = zeroed({y}_sn * 8);")
+                low, high = ("var", f"{y}_s0"), ("add", ("var", f"{y}_s0"), ("var", f"{y}_sn"))
+                loops, g.loops = g.loops, []
+                g.open(s, low, high)
+                inner = ((s, low, high),)
+                for c in right:
+                    g.put(f"if (!{g.ex(c, inner)}) continue;")
+                g.put(f"{y}_b[{s} - {y}_s0] = {g.ex(other, inner)};")
+                g.close()
+                g.loops = loops
+                g.put(f"{y} = get(({y}_n > 0 ? {y}_n : 0) * 8); if ({y}_n > 0 && correlate({y}_a, {y}_many, {y}_b, {y}_sn, {turn}, {y}, {y}_n)) {y}_bad = 1;", "}")
+            lines.append(f"if (0) {{ {bad}: {y}_bad = 1; error = OK; }}")
+            g.prologue.append(lines)
+            self.made[made] = y
+        y = self.made[made]
+        d = g.ex(shift, context)
+        g.put(f"if ({y}_bad) goto {g.label};")
+        g.add_product(total, f"{y}[{d} - {y}_low]", ONE, outer, context)
+        g.put(close)
+
+
+def tidy_names(made, v):
+    """A key for reuse in which the inner variable has a fixed name."""
+    def turn(x):
+        if isinstance(x, tuple):
+            return ("var", "*") if x == ("var", v) else tuple(map(turn, x))
+        return x
+    return turn(made)
+
+
+def plain_name(v):
+    return v.removesuffix("_down").rpartition("_")[0] or v
+
+
+SIGN = {"add": "+", "sub": "-", "mul": "*", "floordiv": "//", "mod": "%", "div": "/", "lt": "<", "le": "<=", "eq": "==", "ne": "!=", "and": "and", "or": "or",
+        "fadd": "+", "fsub": "-", "fmul": "*", "flt": "<", "fle": "<=", "feq": "==", "fne": "!="}
+
+
+def show(e) -> str:
+    """An expression as a person would write it."""
+    k = e[0]
+    if k in ("int", "float", "bool"):
+        return str(e[1])
+    if k == "var":
+        return f"len({e[1][:-3]})" if e[1].endswith("_n0") else plain_name(e[1])
+    if k == "get":
+        return plain_name(e[1]) + "".join(f"[{show(x)}]" for x in e[2:])
+    if k == "call":
+        return f"{e[1]}({', '.join(map(show, e[2:]))})"
+    if k in SIGN:
+        return f"{show(e[1])} {SIGN[k]} {show(e[2])}"
+    if k in ("fkey", "float_"):
+        return show(e[1])
+    if k in ("neg", "fneg"):
+        return f"-{show(e[1])}"
+    if k == "not":
+        return f"not {show(e[1])}"
+    if k == "if":
+        return f"{show(e[2])} if {show(e[1])} else {show(e[3])}"
+    if k == "reduce":
+        loops = " ".join(f"for {plain_name(v)} in range({show(lo)}, {show(hi)})" for v, lo, hi in e[2])
+        tests = "".join(f" if {show(c)}" for c in e[3])
+        return f"{e[1]}({show(e[4])} {loops}{tests})"
+    return f"{k.rstrip('2')}({', '.join(show(x) for x in e[1:])})"
+
+
+__all__ = ["FALSE", "Planner", "show", "walk"]
