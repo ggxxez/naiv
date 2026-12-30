@@ -33,6 +33,7 @@ class Gen:
         self.prologue = []  # lines that run before the current statement
         self.building, self.building_vars = set(), set()  # the recursive function whose table is being filled
         self.notes = []  # what the optimiser did, for `naiv explain`
+        self.deepest = 0  # most loops around one another that the compiled program runs, when all goes well
 
     # --- writing C ----------------------------------------------------------------------------------------------------
 
@@ -224,11 +225,14 @@ class Gen:
         before = []
         self.put(before, f"for (i64 {v} = {low}; {v} < {high}; {v}++) {{" if up else f"for (i64 {v} = {high} - 1; {v} >= {low}; {v}--) {{")
         self.loops.append(Loop(v, lo, hi, up, before))
+        if self.planner:
+            self.deepest = max(self.deepest, sum(moves(l.low, l.high) for l in self.loops))
 
-    def close(self):
+    def close(self, release=True):
+        """End a loop, and give back the memory taken since it began unless something made in it is still needed."""
         self.put("}")
         before = self.loops.pop().before
-        if before:
+        if before and release:
             mark = self.fresh("mark")
             before.insert(0, f"i64 {mark} = n_blocks;")
             self.put(f"release({mark});")
@@ -478,9 +482,10 @@ class Gen:
             top, bottom = tops[0], ZERO
             for t in tops[1:]:
                 top = ("max2", top, t) if t != top else top
+            # The table starts at 0 unless a call says otherwise; anything below it is computed when it is asked for.
             for b in bottoms:
-                if constant(poly(b)) is None or constant(poly(b)) < 0:
-                    bottom = ("min2", bottom, b)
+                if (constant(poly(b)) or 0) < 0:
+                    bottom = ("int", max(-64, min(constant(poly(b)), bottom[1])))
             if below < 0 and up:
                 bottom = ("add", bottom, ("int", below)) if bottom != ZERO else ("int", max(below, -64))
             out.append((tidy(bottom), tidy(top), not (down and not up)))
@@ -547,6 +552,29 @@ class Gen:
                 "  pthread_attr_init(&a); pthread_attr_setstacksize(&a, (size_t)1 << 32);", "  if (pthread_create(&t, &a, job, &j)) return E_MEMORY;",
                 "  pthread_join(t, NULL); return j.result;", "}", "void naiv_free(void) { release_all(); }", "i64 naiv_fallbacks(void) { return fallbacks; }"]
         return "\n".join(flat(out)) + "\n"
+
+
+def moves(lo, hi):
+    """Does the length of this range grow with the data?"""
+    return constant(combine(poly(hi), poly(lo), -1)) is None
+
+
+def written_depth(unit):
+    """How many loops around one another the program has as it is written."""
+    def depth(e):
+        if e[0] == "reduce":
+            loops = sum(moves(lo, hi) for _, lo, hi in e[2])
+            return loops + max(map(depth, (*e[3], e[4])), default=0)
+        return max(map(depth, children(e)), default=0)
+    most = 0
+    for s in unit.steps:
+        if isinstance(s, tuple):
+            most = max(most, depth(s[1]))
+        elif s.kind == "sorted":
+            most = max(most, 1)
+        elif s.body is not None:
+            most = max(most, s.loops or len(s.vars) + depth(s.body))
+    return max([most, *(depth(r[0]) for r in unit.results if not isinstance(r, Array))])
 
 
 def flat(lines):

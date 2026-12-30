@@ -25,6 +25,7 @@ class Array:
     lows: tuple = ()  # smallest index of each dimension; negative for functions called below 0
     shown: str = ""  # what the program calls it
     line: int = 0
+    loops: int | None = None  # how many loops deep the program fills it, if not one for each element
 
 
 @dataclass

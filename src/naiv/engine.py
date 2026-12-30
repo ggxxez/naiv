@@ -16,7 +16,7 @@ from array import array
 
 from .core import NaivError
 from .front import BOOL, FLOAT, INT, TEXT, Array, Front
-from .gen import Gen
+from .gen import Gen, written_depth
 
 ERRORS = {1: (IndexError, "list index out of range"), 2: (ZeroDivisionError, "division by zero"), 3: (OverflowError, "a result does not fit in 64 bits"),
           4: (ValueError, "min() or max() of nothing, and no default"), 5: (RecursionError, "a function keeps calling itself"), 6: (MemoryError, "a table would be too large")}
@@ -94,6 +94,15 @@ class Program:
         self.notes = self.gen.notes
         self.library = None
         self.lock = threading.Lock()
+        self.fallbacks = 0
+        self.written, self.runs = written_depth(self.unit), self.gen.deepest
+
+    def report(self) -> dict:
+        """What the compiler did, as plain data."""
+        steps = list(dict.fromkeys(n["how"] for n in self.notes))
+        logs = any(w in s for s in steps for w in ("sorted", "tree", "sweep", "wavelet", "convolution"))
+        return {"as_written": growth(self.written, False), "runs_in": growth(self.runs, logs), "faster": self.runs < self.written, "steps": steps,
+                "why_not": sorted(set(self.gen.planner.reasons())) if self.gen.planner and self.runs > 1 else []}
 
     def __call__(self, values):
         if self.library is None:
@@ -147,6 +156,11 @@ class Program:
         return cell.f if r[1] == FLOAT else bool(cell.i) if r[1] == BOOL else cell.i
 
 
+def growth(power, logs):
+    n = {0: "constant", 1: "n"}.get(power, f"n^{power}")
+    return n + (" log n" if logs and power else "")
+
+
 def flatten(rows):
     return [x for r in rows for x in r] if rows and isinstance(rows[0], (list, tuple)) else rows
 
@@ -191,3 +205,26 @@ class Fast:
 def fast(function):
     """Decorator: run a naive Python function with the algorithm naiv derives from it."""
     return Fast(function)
+
+
+def load(path):
+    """The functions of a Python file, without running the file: a list of Fast objects in order, by name."""
+    tree = ast.parse(pathlib.Path(path).read_text(), str(path))
+    space, out = {"__name__": "naiv_program"}, []
+    kept = [s for s in tree.body if isinstance(s, (ast.FunctionDef, ast.Import, ast.ImportFrom)) or isinstance(s, (ast.Assign, ast.AnnAssign)) and isinstance(s.value, ast.Constant)]
+    for s in kept:
+        if isinstance(s, (ast.Import, ast.ImportFrom)):
+            names = [a.name for a in s.names] if isinstance(s, ast.Import) else [s.module]
+            if not set(names) <= {"functools", "itertools", "math", "typing", "naiv", "__future__"}:
+                raise NaivError(f"import of {', '.join(map(str, names))}", s.lineno, "a naiv program may only import functools, itertools, math and typing")
+        if isinstance(s, ast.FunctionDef):
+            s.decorator_list = []
+    exec(compile(ast.Module(kept, []), str(path), "exec"), space)
+    trees = {s.name: s for s in kept if isinstance(s, ast.FunctionDef)}
+    for name, s in trees.items():
+        f = Fast.__new__(Fast)
+        functools.update_wrapper(f, space[name])
+        f.function, f.naive, f.programs, f.tree, f.signature = space[name], False, {}, s, inspect.signature(space[name])
+        f.lookup = lambda n, space=space: trees.get(n, space.get(n) if isinstance(space.get(n), (bool, int, float)) else None)
+        out.append(f)
+    return out

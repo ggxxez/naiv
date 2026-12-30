@@ -243,7 +243,9 @@ class Loops:
             else:
                 out = (("f" if t == "float" else "") + w.kind + "2", out[0], ("reduce", w.kind, w.binders, hit, e, out[0])), t
         self.naturals.add(k)
-        return self.add_list(name, k, old.sizes[0], out, u.node)
+        made = self.add_list(name, k, old.sizes[0], out, u.node)
+        self.unit.arrays[made[1]].loops = max(len(w.binders) for w in found)
+        return made
 
     def wrapped(self, index, size):
         return index if self.natural(index) else ("if", ("lt", index, ZERO), ("add", index, size), index)

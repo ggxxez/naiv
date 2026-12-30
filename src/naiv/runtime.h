@@ -77,22 +77,23 @@ static void memo_add(Memo *m, const i64 *k, i64 v) {
 static i64 bits_of(f64 x) { i64 b; memcpy(&b, &x, 8); return b; }
 static f64 from_bits(i64 b) { f64 x; memcpy(&x, &b, 8); return x; }
 
-/* Sorting: least significant digit first, 11 bits at a time, leaving out digits that are the same everywhere. */
+/* Sorting: least significant digit first, 11 bits at a time, over the range that occurs. */
+typedef struct { u64 key; i64 at; } Keyed;
 static void sort_order(i64 n, const i64 *key, i64 *order) {
-  i64 *from = order, *to = get(n * 8), *spare = to;
-  for (i64 i = 0; i < n; i++) from[i] = i;
-  for (int shift = 0; shift < 64; shift += 11) {
+  Keyed *from = malloc((n + 1) * sizeof(Keyed)), *to = malloc((n + 1) * sizeof(Keyed));
+  if (!from || !to) { fprintf(stderr, "naiv: out of memory\n"); exit(70); }
+  u64 low = ~(u64)0, high = 0;
+  for (i64 i = 0; i < n; i++) { u64 k = (u64)key[i] ^ (1ull << 63); from[i] = (Keyed){k, i}; if (k < low) low = k; if (k > high) high = k; }
+  int bits = n ? 64 - __builtin_clzll((high - low) | 1) : 0;
+  for (int shift = 0; shift < bits; shift += 11) {
     i64 count[2049] = {0};
-    for (i64 i = 0; i < n; i++) count[((((u64)key[i] ^ (1ull << 63)) >> shift) & 2047) + 1]++;
-    int same = 0;
-    for (int d = 1; d <= 2048; d++) if (count[d] == n) same = 1;
-    if (same) continue;
+    for (i64 i = 0; i < n; i++) count[(((from[i].key - low) >> shift) & 2047) + 1]++;
     for (int d = 0; d < 2048; d++) count[d + 1] += count[d];
-    for (i64 i = 0; i < n; i++) to[count[(((u64)key[from[i]] ^ (1ull << 63)) >> shift) & 2047]++] = from[i];
-    i64 *t = from; from = to; to = t;
+    for (i64 i = 0; i < n; i++) to[count[((from[i].key - low) >> shift) & 2047]++] = from[i];
+    Keyed *t = from; from = to; to = t;
   }
-  if (from != order) memcpy(order, from, n * 8);
-  (void)spare;
+  for (i64 i = 0; i < n; i++) order[i] = from[i].at;
+  free(from); free(to);
 }
 /* A whole number that orders like the float it stands for; -0.0 and 0.0 are the same. */
 static i64 float_key(f64 x) { i64 b = bits_of(x == 0 ? 0.0 : x); return b < 0 ? I64_MIN - b : b; }
@@ -177,6 +178,26 @@ static void index_range(Index *x, const i64 *g, i64 low, i64 high, i64 *l, i64 *
   *l = s; *r = e;
 }
 
+/* Most questions compare an item with the items like it (a[j] < a[i]), so its own place answers them without a search. */
+typedef struct { i64 first, n; i64 *low, *high; } Own; /* for each value of the inner variable: positions of the keys below, and up to, its own */
+static Own *own_new(Index *x, const i64 *v) {
+  Own *o = zeroed(sizeof *o);
+  if (!x->n || x->width || !x->keyed) return o;
+  o->first = v[0]; o->n = v[x->n - 1] - v[0] + 1;
+  o->low = get(o->n * 8); o->high = get(o->n * 8);
+  memset(o->low, 255, o->n * 8);
+  for (i64 s = 0, e; s < x->n; s = e) {
+    for (e = s + 1; e < x->n && x->key[e] == x->key[s]; e++);
+    for (i64 i = s; i < e; i++) { i64 at = v[x->order[i]] - o->first; o->low[at] = s; o->high[at] = e; }
+  }
+  return o;
+}
+static i64 own_place(const Own *o, i64 v, int above, const Index *x, i64 key) {
+  i64 at = v - o->first;
+  if (likely((u64)at < (u64)o->n && o->low[at] >= 0)) return above ? o->high[at] : o->low[at];
+  return first_at_least(x->key, 0, x->n, key);
+}
+
 /* ---- Aggregates over a range of positions --------------------------------------------------------------------------- */
 static i128 *prefix_sums(i64 n, const i64 *v, const i64 *order) {
   i128 *p = get((n + 1) * 16), s = 0;
@@ -249,8 +270,20 @@ static i128 fenwick_sum(Fenwick *f, i64 l, i64 r) {
   return s;
 }
 
+/* The same for plain counts, small enough to stay in the cache. */
+typedef struct { i64 n; uint32_t *v; } Counts;
+static Counts *counts_new(i64 n) { Counts *f = get(sizeof *f); f->n = n; f->v = zeroed((n + 1) * 4); return f; }
+static void counts_add(Counts *f, i64 i) { for (i++; i <= f->n; i += i & -i) f->v[i]++; }
+static i64 counts_sum(Counts *f, i64 l, i64 r) {
+  i64 s = 0;
+  if (r <= l) return 0;
+  for (; r > l; r -= r & -r) s += f->v[r];
+  for (; l > r; l -= l & -l) s -= f->v[l];
+  return s;
+}
+
 /* Wavelet matrix: how many of the positions [l, r) have a second key in a range, and the sum of a value over them. */
-typedef struct { i64 n; int levels; i64 *key; u64 **bits; i64 **rank; i64 *zeros; i64 ***sum; int terms; } Wave;
+typedef struct { i64 n; int levels; i64 *key, *own; u64 **bits; i64 **rank; i64 *zeros; i64 ***sum; int terms; } Wave;
 static i64 wave_rank(Wave *w, int k, i64 i) { u64 m = w->bits[k][i >> 6] & (((u64)1 << (i & 63)) - 1); return w->rank[k][i >> 6] + __builtin_popcountll(m); }
 static Wave *wave_new(i64 n, const i64 *second, const i64 *order, int terms, i64 **values, int *bad) {
   Wave *w = get(sizeof *w); w->n = n; w->terms = terms;
@@ -259,7 +292,7 @@ static Wave *wave_new(i64 n, const i64 *second, const i64 *order, int terms, i64
   w->key = get((n + 1) * 8);
   i64 *rank = get(n * 8), m = 0;
   for (i64 i = 0; i < n; i++) { if (!i || second[by[i]] != second[by[i - 1]]) w->key[m++] = second[by[i]]; rank[by[i]] = m - 1; }
-  w->levels = 1; while (((i64)1 << w->levels) < m) w->levels++;
+  w->own = rank; w->levels = 1; while (((i64)1 << w->levels) < m) w->levels++;
   w->bits = get(w->levels * 8); w->rank = get(w->levels * 8); w->zeros = get(w->levels * 8); w->sum = get((terms + 1) * 8);
   for (int t = 0; t < terms; t++) {
     i128 size = 0; for (i64 i = 0; i < n; i++) size += values[t][i] < 0 ? -(i128)values[t][i] : values[t][i];
@@ -304,9 +337,17 @@ static i64 wave_below(Wave *w, i64 l, i64 r, i64 rank, int term) {
   }
   return (i64)out;
 }
-static i64 wave_range(Wave *w, i64 l, i64 r, i64 low, i64 high, int term) {
-  i64 a = low == I64_MIN ? 0 : first_at_least(w->key, 0, w->n, low), b = high == I64_MAX ? w->n : first_at_least(w->key, 0, w->n, high);
+static i64 wave_rank_of(Wave *w, i64 key) { return key == I64_MIN ? 0 : key == I64_MAX ? w->n : first_at_least(w->key, 0, w->n, key); }
+static i64 wave_range(Wave *w, i64 l, i64 r, i64 a, i64 b, int term) {
   return a >= b ? 0 : (i64)((u64)wave_below(w, l, r, b, term) - (u64)wave_below(w, l, r, a, term));
+}
+
+/* first value, how many, and then the rank of the second key for each value of the inner variable */
+static i64 *seats(Index *x, const i64 *v, const Wave *w) {
+  i64 n = x->n ? v[x->n - 1] - v[0] + 1 : 0, *o = get((n + 2) * 8);
+  o[0] = x->n ? v[0] : 0; o[1] = n; memset(o + 2, 255, n * 8);
+  for (i64 i = 0; i < x->n; i++) o[v[i] - o[0] + 2] = w->own[i];
+  return o;
 }
 
 /* Li Chao tree: the lowest of many lines q x + c at a point, where lines arrive one by one. */

@@ -44,7 +44,7 @@ def reduction(kind, binders, conditions, body, default=None):
 def alternatives(e, want=True):
     """The ways a condition can hold, each a list of tests, no two of which hold together.
 
-    A test is ("lt", p): p < 0, ("eq", p): p == 0 for whole-number polynomials p, or ("is", expression, truth).
+    A test is ("lt", p): p < 0, ("eq", p): p == 0, ("ne", p): p != 0 for whole-number polynomials p, or ("is", expression, truth).
     """
     k = e[0]
     if k == "bool":
@@ -71,19 +71,17 @@ def _order(k, p, want):
         return [[less]] if want else [[("lt", combine(scale(p, -1), {(): 1}, -1))]]
     if k == "le":
         return [[("lt", combine(p, {(): 1}, -1))]] if want else [[more]]
-    if (k == "eq") == want:
-        return [[("eq", p)]]
-    return [[less], [more]]
+    return [[("eq" if (k == "eq") == want else "ne", p)]]
 
 
 def parts(test):
     """The expressions inside a test."""
-    return [a for m in test[1] for a in m] if test[0] != "is" else [test[1]]
+    return [test[1]] if test[0] == "is" else [a for m in test[1] for a in m] if len(test) > 1 else []
 
 
 def replace(test, atom, new):
     """A test or polynomial with one atom replaced by a polynomial."""
-    if test[0] == "is":
+    if test[0] in ("is", "minus"):
         return test
     return test[0], _swap(test[1], atom, new)
 
@@ -107,6 +105,8 @@ class Planner:
         self.g = gen
         self.made = {}  # structures that can be used again
         self.why = {}
+        self.solved = set()  # reductions that did get a plan in some place
+        self.kept = {}  # index -> what it stores for each point
 
     # --- entry --------------------------------------------------------------------------------------------------------
 
@@ -238,6 +238,10 @@ class Planner:
         g.put("}")
         return True
 
+    def reasons(self):
+        """Why loops that stayed loops did."""
+        return [f"{show(e)}: {why}" for e, why in self.why.items() if e not in self.solved]
+
     def note(self, e, text, cost):
         self.g.notes.append({"what": e, "how": text, "cost": cost})
 
@@ -254,7 +258,9 @@ class Planner:
             return Plan(0.0, "loop", None)
         if len(binders) == 1:
             try:
-                return self.ask(e, context)
+                plan = self.ask(e, context)
+                self.solved.add(e)
+                return plan
             except NoPlan as reason:
                 self.why[e] = str(reason)
                 return Plan(self.price(e), "loop", None)
@@ -353,17 +359,33 @@ class Planner:
             if len(ways) > MANY:
                 raise NoPlan("its conditions have too many cases")
         value = None if float_values else poly(body)
+        ways = [x for w in ways for x in self.unequal(w, kind if not float_values else "", v, others)]
         cases = [c for w in ways for c in self.settle(w, value, v, others)]
         if len(cases) > MANY:
             raise NoPlan("its value has too many cases")
         asked = []
         for tests, value in cases:
-            if any(t == ("eq", {}) for t in tests):
-                tests = [t for t in tests if t != ("eq", {})]
+            minus = tests.count(("minus",)) % 2
+            tests = [t for t in tests if t not in (("eq", {}), ("minus",))]
+            if minus:
+                value = scale(value, -1)
             if any(t[0] != "is" and constant(t[1]) is not None and not (constant(t[1]) < 0 if t[0] == "lt" else constant(t[1]) == 0) for t in tests):
                 continue
-            asked.append(self.question(kind, v, tests, value, body if float_values else None, others, context))
+            asked.append(self.point(v, tests, value, body if float_values else None) or self.question(kind, v, tests, value, body if float_values else None, others, context))
         return Plan(max((q[0] for q in asked), default=0.0), "ask", (v, asked))
+
+    def unequal(self, tests, kind, v, others):
+        """x != y: for a sum everything less the equal ones, otherwise the smaller and the larger ones."""
+        for k, t in enumerate(tests):
+            if t[0] != "ne":
+                continue
+            rest = tests[:k] + tests[k + 1:]
+            if kind in ("sum", "any") and self.mixed(expression(t[1]), v, others):
+                parts_ = rest, [*rest, ("eq", t[1]), ("minus",)]
+            else:
+                parts_ = [*rest, ("lt", t[1])], [*rest, ("lt", scale(t[1], -1))]
+            return [x for p in parts_ for x in self.unequal(p, kind, v, others)]
+        return [tests]
 
     def settle(self, tests, value, v, others):
         """Split where abs, min, max or if mix the inner variable with outer ones, so that each case is plain arithmetic."""
@@ -408,6 +430,30 @@ class Planner:
                 if not any(b[0] in ("get", "call") and self.mixed(b, v, others) for b in atoms):
                     return moved, shifted
         return tests, value
+
+    def point(self, v, tests, value, float_body):
+        """j == g(i): there is one item to look at."""
+        me = (("var", v),)
+        for t in tests:
+            if t[0] == "eq" and t[1].get(me) in (1, -1):
+                rest = {m: c for m, c in t[1].items() if m != me}
+                if v not in free(expression(rest)):
+                    turn = {v: expression(scale(rest, -t[1][me]))}
+                    conditions = [tidy(substitute(self.written(x), turn)) for x in tests if x is not t]
+                    return 0.0, "point", Piece((), tuple(conditions), (), {}, tidy(substitute(expression(value) if float_body is None else float_body, turn)), ZERO, ZERO), (None, None), None
+        return None
+
+    @staticmethod
+    def written(t):
+        if t[0] == "is":
+            return t[1] if t[2] else ("not", t[1])
+        return t[0], expression(t[1]), ZERO
+
+    def ask_point(self, kind, v, q, context, total):
+        g = self.g
+        close = self.guarded(q[2], context)
+        g.add(total, g.ex(q[2].body, context))
+        g.put(close)
 
     def question(self, kind, v, tests, value, float_body, others, context):
         """(cost, method, piece, ...) for one case of a reduction."""
@@ -477,7 +523,7 @@ class Planner:
         if t[0] != "eq":
             return t
         for m, c in t[1].items():
-            if len(m) == 1 and m[0][0] == "mod" and abs(c) == 1 and self.mixed(m[0], v, others) and m[0][2][0] == "int" and m[0][2][1] > 0:
+            if len(m) == 1 and m[0][0] == "mod" and abs(c) == 1 and self.mixed(m[0], v, others) and not free(m[0][2]) & (others | {v}):
                 size = m[0][2]
                 rest = expression(scale({k: x for k, x in t[1].items() if k != m}, -c))
                 if self.mixed(rest, v, others):
@@ -486,7 +532,7 @@ class Planner:
                 outer = combine(poly(m[0][1]), inner, -1)
                 if free(expression(inner)) & others or v in free(rest):
                     return t
-                guards += [("le", ZERO, rest), ("lt", rest, size)]
+                guards.append(("eq", ("mod", rest, size), rest))  # a remainder that can occur at all
                 return "eq", combine(poly(("mod", expression(inner), size)), poly(("mod", expression(combine(poly(rest), outer, -1)), size)), -1)
         return t
 
@@ -530,6 +576,7 @@ class Planner:
         low, high = window
         form = piece.body[0]
         two = len(piece.keys) + bool(low or high)
+        self.ahead = [*self.g.loops, *(Loop(w, a, b, True, None) for w, a, b in context[len(self.g.loops):])]
         steady = self.steady(low, high, fresh)  # the loop whose steps let points arrive in order
         if form == "lines":
             if piece.keys or piece.groups:
@@ -542,7 +589,14 @@ class Planner:
         if not fresh:
             if two <= 1:
                 return 0.1, "sorted", piece, window, None
-            if two == 2 and kind in ("sum", "any") and "float" not in map(self.g.type, piece.body[1]):
+            whole = kind in ("sum", "any") and "float" not in map(self.g.type, piece.body[1])
+            if two == 2 and whole and piece.keys and (low is None) != (high is None):
+                if steady:
+                    return 0.12, "arrive", piece, window, steady
+                turned = self.steady(None, low, False) if low else self.steady(high, None, False)
+                if turned:  # all of them, less the ones on the other side of the moving end
+                    return 0.12, "rest", piece, window, turned
+            if two == 2 and whole:
                 return 0.15, "wavelet", piece, window, None
         floats = kind == "sum" and "float" in map(self.g.type, piece.body[1])
         if steady and len(piece.keys) <= 1 and not (piece.keys and low and high) and not (floats and (piece.keys or low and high)):
@@ -553,7 +607,7 @@ class Planner:
 
     def steady(self, low, high, fresh):
         """A loop variable i such that the window's moving end is i plus a constant and moves the way i does."""
-        for l in self.g.loops:
+        for l in self.ahead:
             end = high if l.up else low
             if end is not None:
                 rest = combine(poly(end), poly(("var", l.var)), -1)
@@ -561,7 +615,7 @@ class Planner:
                     c = constant(rest)
                     if fresh and (l.var not in self.g.building_vars or (c > 0 if l.up else c < 1)):
                         continue
-                    return l
+                    return l.var
         return None
 
     # --- running a plan -----------------------------------------------------------------------------------------------
@@ -592,28 +646,38 @@ class Planner:
             self.note(e, "independent parts, each computed on its own", plan.cost)
         elif plan.how == "ask":
             v, asked = plan.data
+            part = g.accumulator(reduction("sum", (), (), ONE)) if kind == "any" else total
             for q in asked:
-                getattr(self, "ask_" + q[1])(kind, v, q, context, total)
-            text = "; ".join(dict.fromkeys(self.describe(q) for q in asked))
+                getattr(self, "ask_" + q[1])("sum" if kind == "any" else kind, v, q, context, part)
+            if kind == "any":
+                g.put(f"if ({part.name} > 0) {total.name} = 1;")
+            text = "; ".join(dict.fromkeys(self.describe(q, kind) for q in asked))
             self.note(e, text, plan.cost)
         else:
             g.loop(e, context, total)
 
-    def describe(self, q):
+    def describe(self, q, kind):
         _, method, piece, window, _ = q
         keys = [show(k) for k in piece.keys]
         by = " grouped by " + ", ".join(show(f) for f, _ in piece.groups) if piece.groups else ""
         if method == "convolution":
             return "convolution by number-theoretic transform"
+        if method == "point":
+            return "one item, looked up directly"
         if method == "lines":
             return "lines in a Li Chao tree" + (", added as the loop advances" if q[4] else "")
+        if method == "rest":
+            return f"sorted by {keys[0]}, less a sweep with a tree over {keys[0]}" + by
         if method == "sorted":
-            return ("sorted by " + keys[0] if keys else "running totals along the list" if window != (None, None) else "one total") + by
+            what = {"min": "minimum", "max": "maximum"}.get(kind, "total")
+            if window != (None, None):
+                return (f"running {what}s along the list" if what == "total" or None in window else f"table of {what}s over ranges of the list") + by
+            return (f"sorted by {keys[0]}, with running {what}s" if keys else f"one {what}") + by
         if method == "wavelet":
             return "wavelet matrix over " + " and ".join(keys or ["position"]) + ("" if len(keys) == 2 else " and position") + by
         if keys:
             return f"sweep, with a tree over {keys[0]}" + by
-        return ("sweep, with a tree over positions" if None not in window else "running value, updated as the loop advances") + by
+        return ("sweep, with a tree over positions" if None not in window else f"running {dict(min='minimum', max='maximum').get(kind, 'total')}, updated as the loop advances") + by
 
     def guarded(self, piece, context):
         """Open an if for the conditions on the outer side; returns how many braces to close."""
@@ -636,13 +700,14 @@ class Planner:
             for c in piece.filters:
                 g.put(f"if (!{g.ex(c, context)}) continue;")
             body(context)
-            g.close()
+            g.close(release=False)
         g.loops = loops
         return lines, bad
 
     def index(self, v, piece, key, extra=()):
         """The points of a piece sorted by group and key, with one array for each extra value. Built once, before the statement."""
         g = self.g
+        extra = (*extra, ("var", v)) if key is not None and not piece.groups and key != ("var", v) and ("var", v) not in extra else extra
         made = ("index", piece.filters, tuple(f for f, _ in piece.groups), key, piece.low, piece.high, extra)
         # The inner variable has another name in each reduction.
         made = tidy_names(made, v)
@@ -669,15 +734,32 @@ class Planner:
         lines += [f"index_finish({x});", "}", f"if (0) {{ {bad}: {x}_bad = 1; error = OK; }}"]
         g.prologue.append(lines)
         self.made[made] = x
+        self.kept[x] = extra
         return x
 
-    def find(self, x, piece, low, high, context):
-        """Positions l..r of the points that answer a question."""
+    def own(self, end, key, v, _, context):
+        """If a bound is the key of the asking item itself, or one more: (that item, one more?)."""
+        for w, _, _ in reversed(context):
+            mine = poly(tidy(substitute(key, {v: ("var", w)})))
+            more = constant(combine(poly(end), mine, -1))
+            if more in (0, 1):
+                return w, more
+        return None
+
+    def find(self, x, piece, low, high, context, own=None):
+        """Positions l..r of the points that answer a question. own: (key, inner variable, which kept array holds that variable)."""
         g = self.g
         l, r = g.fresh("l"), g.fresh("r")
         g.put(f"if ({x}_bad) goto {g.label};")
         a = g.ex(low, context) if low else "I64_MIN"
         b = g.ex(high, context) if high else "I64_MAX"
+        if own and not piece.groups and own[0] != ("var", own[1]) and (low or high):
+            ends = [low and self.own(low, *own, context), high and self.own(high, *own, context)]
+            if (low is None or ends[0]) and (high is None or ends[1]):
+                o = self.derived(x, "own", ("Own *", f"own_new({x}, {x}_v{own[2]})"))
+                g.put(f"i64 {l} = " + (f"own_place({o}, {ends[0][0]}, {ends[0][1]}, {x}, {a})" if low else "0") + ";",
+                      f"i64 {r} = " + (f"own_place({o}, {ends[1][0]}, {ends[1][1]}, {x}, {b})" if high else f"{x}->n") + ";", f"if ({r} < {l}) {r} = {l};")
+                return l, r
         gs = "NULL"
         if piece.groups:
             gs = g.fresh("g")
@@ -685,6 +767,9 @@ class Planner:
             g.put(f"i64 {gs}[] = {{{values}}};")
         g.put(f"i64 {l}, {r}; index_range({x}, {gs}, {a}, {b}, &{l}, &{r});")
         return l, r
+
+    def mine(self, x, key, v):
+        return (key, v, self.kept[x].index(("var", v))) if key is not None and ("var", v) in self.kept[x] else None
 
     def ask_sorted(self, kind, v, q, context, total):
         g = self.g
@@ -697,7 +782,7 @@ class Planner:
         if kind in ("sum", "any"):
             kept = tuple(e for e in mine if e[0] != "int")
             x = self.index(v, piece, key, kept)
-            l, r = self.find(x, piece, a, b, context)
+            l, r = self.find(x, piece, a, b, context, self.mine(x, key, v))
             for e, o in zip(mine, theirs):
                 if e[0] == "int":
                     g.add_product(total, f"({r} - {l})", e, o, context)
@@ -711,7 +796,7 @@ class Planner:
                     g.add_product(total, f"({p}[{r}] - {p}[{l}])", ONE, o, context)
         else:
             x = self.index(v, piece, key, mine)
-            l, r = self.find(x, piece, a, b, context)
+            l, r = self.find(x, piece, a, b, context, self.mine(x, key, v))
             t = "f64" if g.type(mine[0]) == "float" else "i64"
             name = f"{kind}_{t}"
             g.put(f"if ({l} < {r}) {{")
@@ -761,8 +846,21 @@ class Planner:
             self.made[x, "wave"] = w
             values = ", ".join(f"{x}_v{k + 1}" for k in range(len(kept)))
             g.prologue.append([f"Wave *{w} = NULL; if (!{x}_bad) {{ i64 *values[] = {{{values or 'NULL'}}}; {w} = wave_new({x}->n, {x}_v0, {x}->order, {len(kept)}, values, &{x}_bad); }}"])
-        l, r = self.find(x, piece, a, b, context)
-        lo, hi = g.ex(c, context) if c else "I64_MIN", g.ex(d, context) if d else "I64_MAX"
+        l, r = self.find(x, piece, a, b, context, self.mine(x, first, v))
+        ranks = []
+        for end, none in ((c, "0"), (d, f"{w}->n")):
+            if end is None:
+                ranks.append(none)
+                continue
+            mine_ = self.own(end, second, v, 0, context) if second != ("var", v) else None
+            value = g.ex(end, context)
+            if mine_ and ("var", v) in self.kept[x]:
+                o = self.derived(x, "seat", ("i64 *", f"seats({x}, {x}_v{self.kept[x].index(('var', v))}, {w})"))
+                at = g.let("i64", f"{mine_[0]} - {o}[0]")
+                ranks.append(g.let("i64", f"(u64){at} < (u64){o}[1] && {o}[{at} + 2] >= 0 ? {o}[{at} + 2] + {mine_[1]} : wave_rank_of({w}, {value})"))
+            else:
+                ranks.append(g.let("i64", f"wave_rank_of({w}, {value})"))
+        lo, hi = ranks
         for e, o in zip(mine, theirs):
             term = -1 if e[0] == "int" else kept.index(e)
             g.add_product(total, f"wave_range({w}, {l}, {r}, {lo}, {hi}, {term})", e if e[0] == "int" else ONE, o, context)
@@ -771,6 +869,7 @@ class Planner:
     def arrivals(self, v, piece, loop, window, setup, body):
         """Points enter as `loop` advances. Writes the set-up before the loop and the catching-up here."""
         g = self.g
+        loop = next(l for l in g.loops if l.var == loop)
         s = g.fresh("next")
         low, high = window
         end = high if loop.up else low
@@ -809,6 +908,7 @@ class Planner:
         close = self.guarded(piece, context)
         summing = kind in ("sum", "any")
         types = ["f64" if g.type(e) == "float" else "i64" for e in mine]
+        counting = summing and all(e[0] == "int" for e in mine)
         if low and high and piece.groups:  # a window within a group: sort each group by position
             piece = piece._replace(keys={("var", v): (low, high)})
         position = low is not None and high is not None and not piece.groups  # a window: positions are places in the list
@@ -828,7 +928,7 @@ class Planner:
                     size = f"({x}_bad ? 0 : {size})"
                 if ranked or position:
                     if summing:
-                        g.put(f"Fenwick *{k} = fenwick_new({size});")
+                        g.put(f"Counts *{k} = counts_new({size});" if counting else f"Fenwick *{k} = fenwick_new({size});")
                     else:
                         g.put(f"Tree_{kind}_{t} *{k} = tree_new_{kind}_{t}({size});")
                 elif x:
@@ -844,13 +944,13 @@ class Planner:
             for k, t, e in zip(cells, types, mine):
                 y = g.ex(e, inner)
                 if ranked or position:
-                    g.put(f"fenwick_add({k}, {at}, {y});" if summing else f"tree_add_{kind}_{t}({k}, {at}, {y});")
+                    g.put(f"counts_add({k}, {at});" if counting else f"fenwick_add({k}, {at}, {y});" if summing else f"tree_add_{kind}_{t}({k}, {at}, {y});")
                     continue
                 cell, seen = (f"{k}[{x}->group[{x}_point[{v} - {x}_first]]]", f"{k}_any[{x}->group[{x}_point[{v} - {x}_first]]]") if x else (k, f"{k}_any")
                 g.put(f"{cell} += {y};" if summing else f"if (!{seen} || {y} {'<' if kind == 'min' else '>'} {cell}) {cell} = {y};", f"{seen} = 1;")
         s = self.arrivals(v, piece, loop, (low, high), setup, body)
         if ranked:
-            l, r = self.find(x, piece, a, b, context)
+            l, r = self.find(x, piece, a, b, context, self.mine(x, key, v))
         elif position:
             l = g.let("i64", f"{g.ex(low, context) if low else 'I64_MIN'}")
             r = g.let("i64", f"{g.ex(high, context) if high else 'I64_MAX'}")
@@ -863,7 +963,7 @@ class Planner:
         for k, t, e, o in zip(cells, types, mine, theirs):
             if ranked or position:
                 if summing:
-                    g.add_product(total, f"fenwick_sum({k}, {l}, {r})", ONE, o, context)
+                    g.add_product(total, f"counts_sum({k}, {l}, {r})" if counting else f"fenwick_sum({k}, {l}, {r})", e if counting else ONE, o, context)
                 else:
                     y = g.fresh()
                     g.put(f"{t} {y}; if ({l} < {r} && tree_best_{kind}_{t}({k}, {l}, {r}, &{y})) {{")
@@ -880,6 +980,17 @@ class Planner:
                 g.put(f"if ({seen}) {{")
                 self.offer(total, cell, o, t, context)
                 g.put("}")
+        g.put(close)
+
+    def ask_rest(self, kind, v, q, context, total):
+        """j > i while i goes up: everything, less what has arrived up to i."""
+        g = self.g
+        _, _, piece, (low, high), loop = q
+        close = self.guarded(piece, context)
+        form, mine, theirs = piece.body
+        less = tuple(("neg", o) if o is not None else ("int", -1) for o in theirs)
+        self.ask_sorted("sum", v, (0, "sorted", piece._replace(guards=()), (None, None), None), context, total)
+        self.ask_arrive("sum", v, (0, "arrive", piece._replace(guards=(), body=(form, mine, less)), (None, low) if low else (high, None), loop), context, total)
         g.put(close)
 
     def places(self, x):
@@ -1056,6 +1167,8 @@ def show(e) -> str:
         return str(e[1])
     if k == "var":
         return f"len({e[1][:-3]})" if e[1].endswith("_n0") else plain_name(e[1])
+    if k == "get" and len(e) == 3 and e[2][0] == "var" and e[2][1].startswith("at_"):
+        return plain_name(e[2][1])[3:]  # for x in a: the program calls it x
     if k == "get":
         return plain_name(e[1]) + "".join(f"[{show(x)}]" for x in e[2:])
     if k == "call":
