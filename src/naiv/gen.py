@@ -586,7 +586,7 @@ class Gen:
             store = "bits_of(*result)" if ctype == "f64" else "*result"
             load = "from_bits(*seen)" if ctype == "f64" else "*seen"
             self.put(f"i64 key[] = {{{keys}}}; i64 *seen = memo_find(&{n}_memo, key);", f"if (seen) {{ *result = {load}; return 0; }}",
-                     f"if (++depth > 2000000) {self.fail('E_DEPTH')}")
+                     f"if (++depth > deepest) {self.fail('E_DEPTH')}")
             self.put(f"*result = {self.ex(a.body)};", "depth--;", f"memo_add(&{n}_memo, key, {store});", "return 0;", "failed: depth--; return 1;")
             self.planner, self.loops = planner, loops
         self.functions.append((f"static int {n}_slow({', '.join(f'i64 {v}' for v in a.vars)}, {ctype} *result) {{", slow))
@@ -626,8 +626,10 @@ class Gen:
                 # A deep recursion needs a deep stack, which costs nothing until it is used.
                 "static void *job(void *j) { ((Job *)j)->result = setjmp(escape) ? E_MEMORY : compute(((Job *)j)->in, ((Job *)j)->out); return NULL; }",
                 "int naiv_run(Cell *in, Cell *out) {", "  error = OK; depth = 0; fallbacks = 0;", "  Job j = {in, out, 0}; pthread_t t; pthread_attr_t a;",
-                "  pthread_attr_init(&a); pthread_attr_setstacksize(&a, (size_t)1 << 32);", "  if (pthread_create(&t, &a, job, &j)) return E_MEMORY;",
-                "  pthread_join(t, NULL); return j.result;", "}", "void naiv_free(void) { release_all(); }", "i64 naiv_fallbacks(void) { return fallbacks; }"]
+                "  for (int bits = 32; bits >= 24; bits--) { /* the deepest stack that the system gives */",
+                "    pthread_attr_init(&a); deepest = ((i64)1 << bits) / 2048;",
+                "    if (pthread_attr_setstacksize(&a, (size_t)1 << bits) || pthread_create(&t, &a, job, &j)) continue;",
+                "    pthread_join(t, NULL); return j.result;", "  }", "  return E_MEMORY;", "}", "void naiv_free(void) { release_all(); }", "i64 naiv_fallbacks(void) { return fallbacks; }"]
         return "\n".join(flat(out)) + "\n"
 
 

@@ -20,7 +20,7 @@ typedef double f64;
 /* Why a value could not be computed. Python would raise the same kind of error. */
 enum { OK, E_INDEX, E_ZERO, E_OVERFLOW, E_EMPTY, E_DEPTH, E_MEMORY, E_ORDER, E_ODD, E_FLOAT, E_ROOT, E_LARGE };
 static int error;
-static i64 depth, fallbacks;
+static i64 depth, deepest, fallbacks;
 
 /* Is a whole number the same as a float? */
 static int is_exact(i64 x) { return (x <= (i64)1 << 53 && x >= -((i64)1 << 53)) || (i128)(f64)x == x; }

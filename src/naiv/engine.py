@@ -50,6 +50,8 @@ def build(source: str) -> ctypes.CDLL:
         code, made = folder / f"{key}.{os.getpid()}.c", folder / f"{key}.{os.getpid()}.so"
         code.write_text(source)
         done = subprocess.run([cc, str(code), "-o", str(made), *flags], capture_output=True, text=True)
+        if done.returncode and "native" in done.stderr:  # some compilers do not know the processor they run on
+            done = subprocess.run([cc, str(code), "-o", str(made), *(f for f in flags if f != "-march=native")], capture_output=True, text=True)
         if done.returncode:
             raise AssertionError(f"internal error: the generated C does not compile\n{done.stderr[:2000]}")
         os.replace(made, target)
