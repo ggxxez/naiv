@@ -33,7 +33,7 @@ Because the obvious program is so short, naiv can also ask you about it:
 
 ```
 $ naiv ask examples/orders.py charged_twice
-
+charged_twice: How many pairs of orders look like the same order placed twice: same customer, same amount, at most five minutes apart?
     customer = [3, 5, 5], amount = [5, 5, 5], minute = [5, 4, 4]
         the answer is 1. Right?
     customer = [1, 2, 3, 1], amount = [6, 5, 5, 6], minute = [1, 1, 2, 6]
@@ -69,14 +69,15 @@ What naiv gives you is most of that speed without anyone having to write or read
 
 ## Is it right?
 
-Whenever Python gives an answer, naiv gives the same one. That is tested, not proved:
+Whenever Python gives an answer, naiv gives the same one, or refuses the program with a line number and a reason. That is tested, not proved:
 
 - `tests/fuzz.py` writes random programs and compares naiv with Python on random data. The last long run tried **22,068 programs** on up to 12 inputs each and
   found no wrong answer. Earlier runs found several real bugs, which is what it is for.
 - `naiv check yours.py` does the same with your own functions.
 - If something goes wrong on the fast path, the original loop runs instead.
 
-Two exceptions. A whole number beyond 64 bits is an error, not a wrong number. A sum of floats is added in another order, so its last digits can differ.
+Two exceptions. A whole number beyond 64 bits, or beyond 2^53 where it meets a float, is an error, not a wrong number. A sum of floats is added in another order, so its
+last digits can differ. And if Python itself stops with an error, naiv may still give an answer.
 
 ## Can an AI write it?
 
@@ -107,9 +108,9 @@ and what is left decides the algorithm:
 | `sum(a[i:j])` inside another loop | differences of running sums |
 | `a[j] * b[i - j]` | convolution by number-theoretic transform |
 | three loops tied to the middle one | two independent questions for each middle item |
-| `c[i + j] += ...` | the loop over `j` disappears |
+| `c[i + j] += a[i] * b[j]` | the same convolution, entry by entry |
 
-`naiv check` shows what happened, and why a loop stayed a loop:
+`naiv check` shows what happened, and why a loop stayed a loop. In its costs, *n* is the length of any argument that varies:
 
 ```
 $ naiv check examples/classics.py
@@ -137,6 +138,8 @@ naiv ask yours.py                                 # answer a few questions about
 ## Limits
 
 - It reads the pure part of Python: numbers, texts, lists, comprehensions, collecting loops and functions. No dictionaries, classes, `while` or changing a list in place.
+- Arithmetic across the two sides, such as `abs(a[i] - a[j]) <= d`, is only made fast for whole numbers. Floats can be compared, summed and grouped.
+- With an infinity or a nan in the data, the loops run as they are written.
 - Not everything gets faster. Closest pair in the plane, the knapsack problem and edit distance stay as they are written, and naiv says so.
 - The first call compiles, which takes about a third of a second. For a few hundred items plain Python is just as good.
 - It is new, and it has bugs that the random programs have not hit. Use `naiv check` on what matters.

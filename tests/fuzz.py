@@ -19,10 +19,11 @@ import time
 
 os.environ.setdefault("NAIV_OPT", "-O0")
 
+from wild import Wild, data  # noqa: E402
+
 from naiv.core import NaivError  # noqa: E402
 from naiv.engine import Fast  # noqa: E402
 from naiv.reference import python  # noqa: E402
-from wild import Wild, data  # noqa: E402
 
 STEP = 1_000_003  # odd, so that both kinds of programs take turns
 

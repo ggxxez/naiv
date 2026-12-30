@@ -23,7 +23,7 @@ class Array:
     name: str
     type: str
     sizes: list  # expressions, one for each dimension
-    kind: str = "input"  # input, list (a comprehension), function (a recursive function) or sorted
+    kind: str = "input"  # input, list (one entry for each index), collected (what a loop puts in, in order), sorted, or function (a recursive one)
     vars: tuple = ()
     body: object = None
     lows: tuple = ()  # smallest index of each dimension; negative for functions called below 0
@@ -426,12 +426,15 @@ class Front(Loops):
                 body, t = self.choose(("eq", ("var", i), ("int", k)), values[k], (body, t), n)
             made = Array(name, t, [("int", len(values))], "list", (i,), body, (ZERO,), shown, n.lineno)
         elif isinstance(n, ast.ListComp):
-            if len(n.generators) != 1:
-                self.fail(n, "a list with two loops", "write a list of lists, or reduce with sum, min or max")
-            g = n.generators[0]
-            inner, binders, conditions = self.bind(g, dict(scope))
+            inner, binders, conditions = dict(scope), [], []
+            for g in n.generators:
+                inner, b, c = self.bind(g, inner)
+                binders += b
+                conditions += c
             if conditions or len(binders) != 1:
-                self.fail(n, "a list with a condition", "keep the list whole and put the condition in the sum, min or max that reads it")
+                if isinstance(n.elt, (ast.ListComp, ast.Tuple)):
+                    self.fail(n, "a list of lists with a condition or a second loop")
+                return self.collected(name, binders, conditions, self.expr(n.elt, inner), shown, n)
             v, low, high = binders[0]
             place = ("sub", ("sub", high, ONE), ("var", v)) if v.endswith("_down") else ("add", ("var", v), low)
             if isinstance(n.elt, ast.ListComp):
@@ -465,6 +468,15 @@ class Front(Loops):
         if any(free(e) - set(made.vars) - self.scalars() for e in (*made.sizes, made.body) if isinstance(e, tuple)):
             self.fail(n, "a list built inside a loop", "define it before the loop, or as a function")
         self.unit.arrays[name] = made
+        self.unit.steps.append(made)
+        return name
+
+    def collected(self, name, binders, conditions, value, shown, node):
+        """A list of what a loop puts into it, in order."""
+        e = ("reduce", "list", tuple(binders), tuple(conditions), value[0], None)
+        if free(e) - self.scalars():
+            self.fail(node, "a list built inside a loop", "define it before the loop, or as a function")
+        self.unit.arrays[name] = made = Array(name, value[1], [("var", f"{name}_n0")], "collected", (), e, (ZERO,), shown, node.lineno)
         self.unit.steps.append(made)
         return name
 

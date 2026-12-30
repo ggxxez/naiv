@@ -174,7 +174,7 @@ class Program:
         """What the compiler did, as plain data."""
         steps = list(dict.fromkeys(n["how"] for n in self.notes))
         logs = self.gen.sorts or any(w in s for s in steps for w in ("sorted", "tree", "sweep", "wavelet", "convolution"))
-        return {"as_written": growth(self.written, self.gen.sorts and self.written == 1), "runs_in": growth(self.runs, logs), "faster": self.runs < self.written, "steps": steps,
+        return {"as_written": growth(self.written, self.gen.sorts and self.written == 1), "runs_in": growth(self.runs, logs and (self.runs < self.written or self.runs == 1)), "faster": self.runs < self.written, "steps": steps,
                 "why_not": self.why_not() if self.runs > 1 else []}
 
     def why_not(self):

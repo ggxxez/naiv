@@ -102,8 +102,6 @@ class Loops:
             return  # `found = True; break`: later steps could only say the same again
         if len(loop.binders) != 1:
             self.fail(loop.node, "break in a loop over combinations")
-        if any(u.kind == "append" for u in found):
-            self.fail(loop.node, "append in a loop with break")
         ways = [fold_and(c) for c in loop.stops]
         for u in loop.updates.get("return", []):  # a return ends the loop too
             ways.append(fold_and(u.conditions) if len(u.binders) == depth else ("reduce", "any", u.binders[depth:], u.conditions, TRUE, None))
@@ -201,8 +199,8 @@ class Loops:
                 continue
             if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call) and isinstance(s.value.func, ast.Attribute) and s.value.func.attr == "append" and len(s.value.args) == 1:
                 name = s.value.func.value.id if isinstance(s.value.func.value, ast.Name) else None
-                if name not in loop.outside or conditions or len(loop.binders) != 1:
-                    self.fail(s, "append here", "append exactly once in each step of one loop, or build the list as [... for ...]")
+                if name not in loop.outside:
+                    self.fail(s, f"append to {name}, which this loop makes itself", "make the list before the loop")
                 note(name, "append", self.expr(s.value.args[0], scope), s)
                 continue
             if isinstance(s, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
@@ -402,11 +400,17 @@ class Loops:
         if len(old.sizes) != 1:
             self.fail(u.node, f"{name} has two dimensions")
         (v, lo, hi), kinds = u.binders[0], {w.kind for w in found}
-        reads = any(x[0] == "busy_get" for w in found for e in (*w.conditions, w.value[0], *(y for b in w.binders for y in b[1:])) for x in walk(e))
+        reads = any(x[0] == "busy_get" for w in found for e in (*w.conditions, w.value[0], *([w.index] if w.index else []), *(y for b in w.binders for y in b[1:])) for x in walk(e))
         if "append" in kinds:
-            if len(found) > 1 or len(u.binders) > 1:
-                self.fail(u.node, "append here", "append exactly once in each step of one loop")
-            if not reads and constant(poly(old.sizes[0])) == 0:
+            if len(found) > 1:
+                self.fail(u.node, f"{name} grows in more than one place", "append in one place, or build the list as [... for ...]")
+            empty = constant(poly(old.sizes[0])) == 0
+            varying = u.conditions or len(u.binders) > 1 or any(x[0] == "reduce" for y in (lo, hi) for x in walk(y))
+            if varying and (reads or not empty):
+                self.fail(u.node, f"append to {name} here", "start with an empty list that the loop does not read, or append exactly once in each step")
+            if varying:
+                return ("array", self.collected(self.fresh(name), u.binders, u.conditions, u.value, name, u.node)), None
+            if not reads and empty:
                 return self.new_list(name, v, lo, hi, u.value, u.node), None
             return self.append(name, u, old), None
         if reads or "set" in kinds or len(kinds) > 1:

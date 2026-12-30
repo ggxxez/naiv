@@ -284,6 +284,8 @@ class Gen:
             self.put(f"{n} = 1;")
         elif total.kind == "sum":
             self.put(f"{n} += {x};")
+        elif total.kind == "list":
+            self.put(f"if ({n}_n0 == {n}_cap) {{ {C_TYPE[total.type]} *more = keep((({n}_cap = {n}_cap * 2 + 16)) * 8); memcpy(more, {n}, {n}_n0 * 8); {n} = more; }}", f"{n}[{n}_n0++] = {x};")
         else:
             self.put(f"if (!{n}_any || {x} {'<' if total.kind == 'min' else '>'} {n}) {{ {n} = {x}; {n}_any = 1; }}")
 
@@ -344,7 +346,7 @@ class Gen:
             return False
         if k == "get":
             a = self.arrays[e[1]]
-            if a.kind == "list" or not all(self.inside(i, a, d, context) for d, i in enumerate(e[2:])):
+            if a.kind in ("list", "collected") or not all(self.inside(i, a, d, context) for d, i in enumerate(e[2:])):
                 return False
         return all(self.harmless(x, context) for x in children(e))
 
@@ -402,6 +404,8 @@ class Gen:
                 self.lets.add(name)
             elif step.kind == "function":
                 self.table(step)
+            elif step.kind == "collected":
+                self.collect(step)
             else:
                 self.array(step)
         for k, r in enumerate(self.unit.results):
@@ -437,7 +441,8 @@ class Gen:
                  f"{a.name} = get(({cells}) * 8); {a.name}_bad = NULL;")
         if a.kind == "sorted":
             if a.body in self.failing:
-                self.put(f"if ({a.body}_fail) {{ {a.name}_fail = {a.body}_fail; {sizes[0]} = 0; }}", f"for (i64 i = 0; i < {sizes[0]}; i++) if ({a.body}_bad && {a.body}_bad[i]) {{ {a.name}_fail = {a.body}_bad[i]; {sizes[0]} = 0; }}")
+                self.put(f"if ({a.body}_fail) {{ {a.name}_fail = {a.body}_fail; {sizes[0]} = 0; }}",
+                         f"for (i64 i = 0; i < {sizes[0]}; i++) if ({a.body}_bad && {a.body}_bad[i]) {{ {a.name}_fail = {a.body}_bad[i]; {sizes[0]} = 0; }}")
             self.put(f"sort_{'f64' if a.type == FLOAT else 'i64'}({a.name}, {a.body}, {cells});")
             self.deepest, self.sorts = max(self.deepest, 1), True
             return
@@ -452,6 +457,16 @@ class Gen:
         self.put(f"{bad}: if (!{a.name}_bad) {a.name}_bad = keep({cells}); {a.name}_bad[{at}] = error; error = OK;")
         for _ in a.vars:
             self.close()
+
+    def collect(self, a):
+        """A list whose length shows only while it is made."""
+        n, bad = a.name, self.fresh("bad")
+        self.globals.append(f"static {C_TYPE[a.type]} *{n}; static uint8_t *{n}_bad; static i64 {n}_n0, {n}_cap; static int {n}_fail;")
+        self.put(f"{n} = get(8); {n}_bad = NULL; {n}_n0 = {n}_cap = 0; {n}_fail = 0;", "{")
+        with self.Into(self, self.lines, bad):
+            self.loop(a.body, (), Total("list", a.type, n))
+        self.put("}", f"if (0) {{ {bad}: {n}_fail = error; {n}_n0 = 0; error = OK; }}")
+        self.failing.add(n)
 
     def calls(self, name):
         """Every call of a recursive function: (arguments, loops around it, inside its own body?)."""
@@ -604,7 +619,8 @@ class Gen:
             floats = [name for name, kind in self.unit.params if (kind.type if isinstance(kind, Array) else self.types[name]) == FLOAT]
             for name in floats:
                 a = self.arrays.get(name)
-                params.append(f"if (!isfinite({name})) return E_ODD;" if a is None else f"for (i64 i = 0; i < {' * '.join(self.size(a, d) for d in range(len(a.sizes)))}; i++) if (!isfinite({name}[i])) return E_ODD;")
+                cells = " * ".join(self.size(a, d) for d in range(len(a.sizes))) if a else ""
+                params.append(f"for (i64 i = 0; i < {cells}; i++) if (!isfinite({name}[i])) return E_ODD;" if a else f"if (!isfinite({name})) return E_ODD;")
         out += ["typedef struct { void *p; i64 n[2]; i64 i; f64 f; i64 type; } Cell;", "typedef struct { Cell *in, *out; int result; } Job;",
                 "static int compute(Cell *in, Cell *out) {", *params, *self.main, "return OK;", "failed: return error ? error : E_INDEX;", "}",
                 # A deep recursion needs a deep stack, which costs nothing until it is used.
@@ -641,4 +657,4 @@ def flat(lines):
             yield l
 
 
-__all__ = ["Gen", "NaivError", "substitute", "tables"]
+__all__ = ["Gen"]
