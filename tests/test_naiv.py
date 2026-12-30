@@ -106,6 +106,18 @@ def test_errors_are_pythons_errors():
         total([2**70])
 
 
+@fast
+def stops_at_once(a: list[int], low: int):
+    return sum(1 for p in range(low, len(a)) if a[p] % 3 == 1 for q in range(p, len(a)) for r in range(max(0, p + 5), p) if a[q] > a[r])
+
+
+def test_an_error_stops_the_loop_where_python_stops():
+    start = time.perf_counter()
+    with pytest.raises(IndexError):
+        stops_at_once([4, 5, 6], -300_000)
+    assert time.perf_counter() - start < 10
+
+
 def refused(source, *args):
     space = {}
     exec(source, space)

@@ -13,8 +13,8 @@ def charged_twice(customer: list[int], amount: list[int], minute: list[int]) -> 
                if customer[i] == customer[j] and amount[i] == amount[j] and abs(minute[i] - minute[j]) <= 5)
 ```
 
-This compares every order with every other one. For a million orders that is half a trillion comparisons: @PY@ in Python, @C@ in C.
-With `@fast` it takes **@NAIV@ seconds**, and the answer is the same.
+This compares every order with every other one. For a million orders that is half a trillion comparisons: about 3 hours in Python, 50 seconds in C.
+With `@fast` it takes **0.6 seconds**, and the answer is the same.
 
 A compiler normally makes your algorithm run faster. naiv replaces it. Here it found that orders can be grouped by customer and amount and
 counted in order of time, and it wrote that program instead. You keep the four lines that anyone can check.
@@ -44,12 +44,21 @@ The second question is the one a reader would miss: do exactly five minutes coun
 
 It depends on the size of the data, because the algorithm changes. The same loops, on a 4-core cloud machine:
 
-@TABLE@
+| Program | Items | Python | C, 1 thread | C, 4 threads | naiv | naiv against C, 1 thread |
+|---|---|---|---|---|---|---|
+| `charged_twice`, two loops | 1,000,000 | ~3 hours | ~50 s | ~19 s | **0.59 s** | 85 times |
+| | 10,000,000 | ~14 days | ~84 minutes | ~32 minutes | **7.9 s** | 640 times |
+| `inversions`, two loops | 1,000,000 | ~4 hours | ~29 s | ~9 s | **0.14 s** | 210 times |
+| | 10,000,000 | ~17 days | ~48 minutes | ~15 minutes | **2.8 s** | 1,000 times |
+| `cheapest_trip`, two loops | 1,000,000 | ~15 hours | ~64 s | - | **0.23 s** | 270 times |
+| | 10,000,000 | ~62 days | ~106 minutes | - | **2.9 s** | 2,200 times |
+| `rising_triples`, three loops | 100,000 | ~67 days | ~65 minutes | ~21 minutes | **0.01 s** | 270,000 times |
+| | 1,000,000 | ~183 years | ~45 days | ~15 days | **0.28 s** | 14,000,000 times |
 
-`~` marks times scaled up from a smaller run. The C is `gcc -O3` with AVX-512 and 32-bit numbers, which is about as fast as these loops get.
-Reproduce with `python bench/bench.py`.
+`~` marks times scaled up from a smaller run. The C is `gcc -O3` with 32-bit numbers and AVX-512, by hand where the compiler finds no vectors,
+so it is close to the best these loops can do. Reproduce with `python bench/bench.py`.
 
-**This compares algorithms, not programming skill.** Somebody who knows the right algorithm and writes it in C++ beats naiv, by about @CPPRATIO@ times in the
+**This compares algorithms, not programming skill.** Somebody who knows the right algorithm and writes it in C++ beats naiv, by about 2.7 times in the
 study below. What naiv gives you is most of that speed without anyone having to write or read it.
 
 ## Is it right?
@@ -65,12 +74,16 @@ Two exceptions. A whole number beyond 64 bits is an error, not a wrong number. A
 
 ## Can an AI write it?
 
-I gave three models 24 new problems, twice: once as obvious programs for naiv, with nothing but its [one-page guide](src/naiv/guide.md), and once as fast C++. One
+I gave three current Claude models 24 new problems, twice: once as obvious programs for naiv, with nothing but its [one-page guide](src/naiv/guide.md), and once as fast C++. One
 attempt each, no tools, no testing. Then every answer ran on 252 small inputs and on a million items.
 
-@STUDY@
+| Model | naiv: right | refused | wrong | C++: right | wrong | Lines to read, naiv | Lines to read, C++ |
+|---|---|---|---|---|---|---|---|
+| small | 21 | 3 | 0 | 24 | 0 | 83 | 486 |
+| medium | 22 | 2 | 0 | 24 | 0 | 94 | 475 |
+| large | 24 | 0 | 0 | 24 | 0 | 82 | 781 |
 
-So the models did not need naiv to be correct: all their C++ was right, and it was faster. The difference is what a person has to read, @READ@.
+So the models did not need naiv to be correct: all their C++ was right, and it was faster. The difference is what a person has to read, 259 lines against 1,742.
 The five refused programs used ordinary Python that naiv did not know yet. It does now, so all 72 pass in the current version.
 Problems, answers and grades are in [study](study).
 
@@ -96,8 +109,8 @@ and what is left decides the algorithm:
 $ naiv check examples/classics.py
 
 best_streak: n^3 -> n
-    running minimums along the list
-    loop over j outermost
+    running maximums along the list
+    loop over i outermost
 rising_triples: n^3 -> n log n
     ...
 17 of 17 functions compiled; 985 answers compared with Python, 0 different
@@ -119,7 +132,7 @@ naiv ask yours.py                                 # answer a few questions about
 
 - It reads the pure part of Python: numbers, texts, lists, comprehensions, collecting loops and functions. No dictionaries, classes, `while` or changing a list in place.
 - Not everything gets faster. Closest pair in the plane, the knapsack problem and edit distance stay as they are written, and naiv says so.
-- The first call compiles, which takes about @COMPILE@ second. For a few hundred items plain Python is just as good.
+- The first call compiles, which takes about a third of a second. For a few hundred items plain Python is just as good.
 - It is new, and it has bugs that the random programs have not hit. Use `naiv check` on what matters.
 
 ## Earlier work

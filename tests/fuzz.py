@@ -7,8 +7,10 @@ max, products, recursive functions in both directions, and for loops that count,
 """
 import ast
 import collections
+import faulthandler
 import multiprocessing
 import os
+import queue
 import random
 import sys
 import time
@@ -18,6 +20,8 @@ os.environ.setdefault("NAIV_OPT", "-O0")
 from naiv.core import NaivError  # noqa: E402
 from naiv.engine import Fast  # noqa: E402
 from naiv.reference import python  # noqa: E402
+
+STEP = 1_000_003
 
 
 class Maker:
@@ -170,7 +174,7 @@ class Maker:
         return head + f"    def g(x):\n        return {r}{extra}\n    return [g(i) for i in range(n)]\n"
 
 
-def one(seed, runs=12):
+def one(seed, runs=12, mark=lambda who: None):
     """(verdict, how, program, inputs, naiv's answer, Python's answer)"""
     r = random.Random(seed)
     text = Maker(r).program()
@@ -186,10 +190,12 @@ def one(seed, runs=12):
     for _ in range(runs):
         n, top = r.choice([0, 1, 2, 3, 5, 8, 12]), r.choice([2, 4, 10, 10, 10**6])
         args = [r.randrange(-top, top) for _ in range(n)], [r.randrange(-top, top) for _ in range(n)], r.randrange(0, 5)
+        mark("Python")
         try:
             want = right(*args)
         except (IndexError, ValueError, ZeroDivisionError, RecursionError) as e:
             want = type(e).__name__
+        mark("naiv")
         try:
             got = f(*args)
         except NaivError as e:
@@ -211,27 +217,53 @@ def one(seed, runs=12):
     return "right" + (" (fell back)" if slow else "") + (" (no error)" if lenient else ""), "; ".join(sorted(how)) or "loop", text, None, None, None
 
 
-def work(job):
-    seed, end = job
-    out = []
+def work(first, end, now, box):
+    """Try programs until the time is up. One that takes 30 seconds ends this process, and `now` says which it was."""
+    seed = first
     while time.time() < end:
+        faulthandler.dump_traceback_later(30, exit=True, file=open(os.devnull, "w"))
         try:
-            out.append((seed, *one(seed)))
+            out = one(seed, mark=lambda who: setattr(now, "value", seed if who == "naiv" else -seed))
         except Exception as e:  # noqa: BLE001
-            out.append((seed, "crashed", f"{type(e).__name__}: {e}", Maker(random.Random(seed)).program(), None, None, None))
-        seed += 1_000_003
-    return out
+            out = "crashed", f"{type(e).__name__}: {e}", Maker(random.Random(seed)).program(), None, None, None
+        faulthandler.cancel_dump_traceback_later()
+        box.put((seed, *out))
+        seed += STEP
+    box.put(None)
 
 
 def main():
     seconds, first = float(sys.argv[1]) if len(sys.argv) > 1 else 40, int(sys.argv[2]) if len(sys.argv) > 2 else 1
-    cores = os.cpu_count() or 1
-    with multiprocessing.Pool(cores) as pool:
-        found = [x for part in pool.map(work, [(first + i, time.time() + seconds) for i in range(cores)]) for x in part]
+    cores, end, found, box = os.cpu_count() or 1, time.time() + seconds, [], multiprocessing.Queue()
+    now = [multiprocessing.Value("q", 0) for _ in range(cores)]
+
+    def start(k, seed):
+        p = multiprocessing.Process(target=work, args=(seed, end, now[k], box))
+        p.start()
+        return p
+    running = {k: start(k, first + k) for k in range(cores)}
+    while running:
+        try:
+            x = box.get(timeout=1)
+            if x is not None:
+                found.append(x)
+            continue
+        except queue.Empty:
+            pass
+        for k, p in list(running.items()):
+            if p.is_alive():
+                continue
+            del running[k]
+            if p.exitcode:
+                seed = abs(now[k].value)
+                verdict = "stopped" if now[k].value > 0 else "too slow in Python"
+                found.append((seed, verdict, f"exit code {p.exitcode}", Maker(random.Random(seed)).program(), None, None, None))
+                if time.time() < end:
+                    running[k] = start(k, seed + STEP)
     print(len(found), "programs:", dict(collections.Counter(x[1] for x in found)))
     print("algorithms:", dict(collections.Counter(h for x in found if x[1].startswith("right") for h in x[2].split("; ")).most_common()))
     print("refused:", collections.Counter(x[2] for x in found if x[1] == "refused").most_common(5))
-    bad = [x for x in found if x[1] in ("WRONG", "broken", "crashed")]
+    bad = [x for x in found if x[1] in ("WRONG", "broken", "crashed", "stopped")]
     for x in sorted(bad, key=lambda x: (x[1] != "WRONG", len(x[3])))[:int(os.environ.get("SHOW", "5"))]:
         print(f"\n--- seed {x[0]}: {x[1]} ({x[2]})\n{x[3]}  inputs {x[4]}\n  naiv   {x[5]}\n  Python {x[6]}")
     return 1 if bad else 0

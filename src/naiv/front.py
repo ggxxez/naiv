@@ -37,6 +37,7 @@ class Unit:
     results: list = field(default_factory=list)  # (expression, type) or Array
     shape: str = "one"  # one value, or a tuple
     arrays: dict = field(default_factory=dict)
+    written: set = field(default_factory=set)  # (loop variable, condition): which loop a condition is written in
 
 
 OPS = {ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul"}
@@ -369,6 +370,7 @@ class Front(Loops):
             self.assign(g.target, item if pieces is None else pieces, scope)
         for test in g.ifs:
             conditions += conjuncts(self.truth(self.expr(test, scope), test))
+        self.unit.written |= {(binders[-1][0], c) for c in conditions}
         return scope, binders, conditions
 
     def name_of(self, target, it):

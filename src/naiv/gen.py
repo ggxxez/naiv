@@ -331,9 +331,9 @@ class Gen:
             self.open(v, lo, hi, context=inner, up=not v.endswith("_down"))
             inner = (*inner, (v, lo, hi))
             later -= {v}
-            # Conditions run as early as they can, in the order they are written. One that could stop with an error waits for the
-            # innermost loop, because Python might never get to it.
-            while waiting and not free(waiting[0]) & later and (not later or self.harmless(waiting[0], inner)):
+            # Conditions run as early as they can, in the order they are written. One that could stop with an error is not moved out of
+            # the loop it is written in, because Python might never get to it.
+            while waiting and not free(waiting[0]) & later and (not later or (v, waiting[0]) in self.unit.written or self.harmless(waiting[0], inner)):
                 self.put(f"if (!{self.ex(waiting.pop(0), inner)}) continue;")
         if not binders:  # every variable was solved for: one candidate, if its conditions hold
             self.put("do {")

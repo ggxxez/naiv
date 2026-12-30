@@ -90,6 +90,7 @@ class Loops:
                     continue
                 test = self.truth(self.expr(s.test, scope), s)
                 yes, no = conjuncts(test), conjuncts(("not", test))
+                self.unit.written |= {(binders[-1][0], c) for c in (*yes, *no)}
                 self.steps(s.body, dict(scope), binders, (*conditions, *yes), updates, outside, mine, loop)
                 self.steps(s.orelse, dict(scope), binders, (*conditions, *no), updates, outside, mine, loop)
                 for name in {n for x in ast.walk(ast.Module([*s.body, *s.orelse], [])) for n in self.targets(x)} & mine:
