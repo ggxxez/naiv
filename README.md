@@ -13,11 +13,11 @@ def charged_twice(customer: list[int], amount: list[int], minute: list[int]) -> 
                if customer[i] == customer[j] and amount[i] == amount[j] and abs(minute[i] - minute[j]) <= 5)
 ```
 
-This compares every order with every other one. For a million orders that is half a trillion comparisons: about 3 hours in Python, 50 seconds in C.
-With `@fast` it takes **0.6 seconds**, and the answer is the same.
+This compares every order with every other one. For a million orders that is half a trillion comparisons: about 4 hours in Python, 50 seconds in C.
+With `@fast` it takes **0.7 seconds**, and the answer is the same.
 
 A compiler normally makes your algorithm run faster. naiv replaces it. Here it found that orders can be grouped by customer and amount and
-counted in order of time, and it wrote that program instead. You keep the four lines that anyone can check.
+counted in order of time, and it wrote that program instead. You keep the version that anyone can check.
 
 ## Why now
 
@@ -46,26 +46,28 @@ It depends on the size of the data, because the algorithm changes. The same loop
 
 | Program | Items | Python | C, 1 thread | C, 4 threads | naiv | naiv against C, 1 thread |
 |---|---|---|---|---|---|---|
-| `charged_twice`, two loops | 1,000,000 | ~3 hours | ~50 s | ~19 s | **0.59 s** | 85 times |
-| | 10,000,000 | ~14 days | ~84 minutes | ~32 minutes | **7.9 s** | 640 times |
-| `inversions`, two loops | 1,000,000 | ~4 hours | ~29 s | ~9 s | **0.14 s** | 210 times |
-| | 10,000,000 | ~17 days | ~48 minutes | ~15 minutes | **2.8 s** | 1,000 times |
-| `cheapest_trip`, two loops | 1,000,000 | ~15 hours | ~64 s | - | **0.23 s** | 270 times |
-| | 10,000,000 | ~62 days | ~106 minutes | - | **2.9 s** | 2,200 times |
-| `rising_triples`, three loops | 100,000 | ~67 days | ~65 minutes | ~21 minutes | **0.01 s** | 270,000 times |
-| | 1,000,000 | ~183 years | ~45 days | ~15 days | **0.28 s** | 14,000,000 times |
+| `charged_twice`, two loops | 1,000,000 | ~4 hours | ~49 s | ~13 s | **0.70 s** | 70 times |
+| | 10,000,000 | ~17 days | ~82 minutes | ~22 minutes | **9.4 s** | 520 times |
+| `inversions`, two loops | 1,000,000 | ~5 hours | ~34 s | ~10 s | **0.16 s** | 220 times |
+| | 10,000,000 | ~21 days | ~57 minutes | ~17 minutes | **4.3 s** | 800 times |
+| `longest_rise`, two loops | 1,000,000 | ~6 hours | ~28 s | - | **0.42 s** | 67 times |
+| | 10,000,000 | ~23 days | ~46 minutes | - | **6.9 s** | 400 times |
+| `cheapest_trip`, two loops | 1,000,000 | ~25 hours | ~83 s | - | **0.26 s** | 320 times |
+| | 10,000,000 | ~104 days | ~2 hours | - | **3.1 s** | 2,700 times |
+| `rising_triples`, three loops | 100,000 | ~68 days | ~70 minutes | ~18 minutes | **0.02 s** | 270,000 times |
+| | 1,000,000 | ~187 years | ~48 days | ~12 days | **0.29 s** | 14,000,000 times |
 
-`~` marks times scaled up from a smaller run. The C is `gcc -O3` with 32-bit numbers and AVX-512, by hand where the compiler finds no vectors,
+`~` marks times scaled up from a smaller run; times differ by up to a half from run to run. The C is `gcc -O3` with 32-bit numbers and AVX-512, by hand where the compiler finds no vectors,
 so it is close to the best these loops can do. Reproduce with `python bench/bench.py`.
 
-**This compares algorithms, not programming skill.** Somebody who knows the right algorithm and writes it in C++ beats naiv, by about 2.7 times in the
-study below. What naiv gives you is most of that speed without anyone having to write or read it.
+**This compares algorithms, not programming skill.** The right algorithm written directly in C++ beats naiv: the C++ in the study below is about 2.7 times as fast.
+What naiv gives you is most of that speed without anyone having to write or read it.
 
 ## Is it right?
 
 Whenever Python gives an answer, naiv gives the same one. That is tested, not proved:
 
-- `tests/fuzz.py` writes random programs and compares naiv with Python on random data. The last long run tried **@FUZZ@ programs** on up to 12 inputs each and
+- `tests/fuzz.py` writes random programs and compares naiv with Python on random data. The last long run tried **22,068 programs** on up to 12 inputs each and
   found no wrong answer. Earlier runs found several real bugs, which is what it is for.
 - `naiv check yours.py` does the same with your own functions.
 - If something goes wrong on the fast path, the original loop runs instead.
