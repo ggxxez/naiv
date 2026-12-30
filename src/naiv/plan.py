@@ -20,7 +20,7 @@ from collections import namedtuple
 from functools import reduce as fold
 from math import gcd
 
-from .core import FALSE, ONE, TRUE, ZERO, bound, combine, constant, expression, free, poly, product, rebuild, scale, substitute, tables, tidy, trim, walk
+from .core import FALSE, ONE, TRUE, ZERO, bound, combine, constant, expression, free, moves, poly, product, rebuild, scale, substitute, tables, tidy, trim, walk
 from .front import Array
 
 # before: lines that run just before the loop starts. up is None for points that arrive one by one, which is no loop to build on.
@@ -56,6 +56,8 @@ def alternatives(e, want=True):
         if (k == "and") == want:
             return [x + y for x in alternatives(e[1], want) for y in alternatives(e[2], want)]
         return alternatives(e[1], want) + [x + y for x in alternatives(e[1], not want) for y in alternatives(e[2], want)]
+    if k == "if":  # a truth value chosen by a condition
+        return [x + y for truth, chosen in ((True, e[2]), (False, e[3])) for x in alternatives(e[1], truth) for y in alternatives(chosen, want)]
     if k in ("lt", "le", "eq", "ne"):
         p = combine(poly(e[1]), poly(e[2]), -1)
         return _order(k, p, want)
@@ -121,7 +123,7 @@ class Planner:
         if loops and level < len(loops) - 1 and loops[level + 1].up is not None and any(constant(poly(tidy(("sub", hi, lo)))) is None for _, lo, hi in binders):
             return self.hoist(e, context, total, level)
         better = trim(reduction(kind, binders, conditions, body), {v: (lo, hi) for v, lo, hi in context})
-        better = self.solve(self.running_sums(better, context))
+        better = self.solve(self.running_sums(better, context), context)
         plan = self.best(better, context)
         same = len(better[2]) == len(binders)
         if same and (plan.how == "loop" and len(binders) == 1 or plan.cost >= self.price(e) and plan.how != "split"):
@@ -141,7 +143,7 @@ class Planner:
 
     # --- rewriting before choosing ------------------------------------------------------------------------------------
 
-    def solve(self, e):
+    def solve(self, e, context):
         """i + j == k fixes j: put k - i in its place and drop its loop."""
         _, kind, binders, conditions, body, _ = e
         for c in conditions:
@@ -160,9 +162,13 @@ class Planner:
                 if any(v in free(a) | free(b) for _, a, b in later) and free(value) & {b[0] for b in later}:
                     continue
                 tests = [("le", lo, value), ("lt", value, hi), *(substitute(x, turn) for x in conditions if x is not c)]
-                loops = [(w, tidy(substitute(a, turn)), tidy(substitute(b, turn))) for w, a, b in later]
+                # A value that comes from the data may be anything, and loops further in must not run that far before the tests are made.
+                known = {b[0] for b in (*binders, *context)}
+                usual = all(a[0] == "var" and (a[1] in known or a[1].endswith("_n0")) for m in rest for a in m)
+                within = turn if usual else {v: ("max2", lo, ("min2", value, ("sub", hi, ONE)))}
+                loops = [(w, tidy(substitute(a, within)), tidy(substitute(b, within))) for w, a, b in later]
                 self.note(e, f"{plain_name(v)} follows from {show(c)}, so its loop is gone", 0)
-                return self.solve(reduction(kind, loops, tuple(map(tidy, tests)), tidy(substitute(body, turn))))
+                return self.solve(reduction(kind, loops, tuple(map(tidy, tests)), tidy(substitute(body, turn))), context)
         return e
 
     def running_sums(self, e, context):
@@ -248,7 +254,7 @@ class Planner:
 
     def price(self, e):
         """The power of n that the loops of a reduction cost as written."""
-        return sum(constant(poly(tidy(("sub", hi, lo)))) is None for _, lo, hi in e[2])
+        return sum(moves(lo, hi) for _, lo, hi in e[2])
 
     # --- choosing -----------------------------------------------------------------------------------------------------
 
@@ -277,8 +283,7 @@ class Planner:
             if turned:
                 (v, lo, hi), own, inner = turned
                 plan = self.best(inner, (*context, (v, lo, hi)), depth + 1)
-                fixed = constant(poly(tidy(("sub", hi, lo)))) is not None
-                options.append(Plan(plan.cost + (0 if fixed else 1), "nest", ((v, lo, hi), own, inner, plan)))
+                options.append(Plan(plan.cost + moves(lo, hi), "nest", ((v, lo, hi), own, inner, plan)))
         return min(options, key=lambda p: p.cost)
 
     def outermost(self, e, k):
@@ -360,8 +365,8 @@ class Planner:
             if len(ways) > MANY:
                 raise NoPlan("its conditions have too many cases")
         value = None if float_values else poly(body)
-        ways = [x for w in ways for x in self.unequal(w, kind if not float_values else "", v, others)]
         cases = [c for w in ways for c in self.settle(w, value, v, others)]
+        cases = [(x, value) for tests, value in cases for x in self.unequal(tests, kind if not float_values else "", v, others)]
         if len(cases) > MANY:
             raise NoPlan("its value has too many cases")
         asked = []
@@ -466,6 +471,8 @@ class Planner:
         filters, guards, groups, keys = [], [], [], {}
         me = ("var", v)
         for t in tests:
+            if t[0] not in ("is", "lt", "eq"):
+                raise AssertionError(t)
             if t[0] == "is":
                 if self.mixed(t[1], v, others):
                     raise NoPlan(f"the test {show(t[1])} ties the two sides together")
@@ -540,8 +547,8 @@ class Planner:
     def values(self, kind, value, float_body, v, others):
         """Take the value apart: (form, what each point keeps, what the asker adds or multiplies)."""
         if value is None:
-            if self.mixed(float_body, v, others):
-                raise NoPlan(f"the value {show(float_body)} ties the two sides together")
+            if free(float_body) & others:
+                raise NoPlan(f"the value {show(float_body)} is a float that depends on the outer loop")
             return "plain", (float_body,), (None,)
         if kind in ("sum", "any"):
             terms = {}
@@ -612,9 +619,11 @@ class Planner:
 
     def steady(self, low, high, fresh):
         """A loop variable i such that the window's moving end is i plus a constant and moves the way i does."""
-        for l in self.ahead:
+        for k, l in enumerate(self.ahead):
             if l.up is None:
                 continue
+            if k and not moves(l.low, l.high) and not fresh:
+                continue  # a short loop inside another: the points would arrive all over again each time
             end = high if l.up else low
             if end is not None:
                 rest = combine(poly(end), poly(("var", l.var)), -1)
@@ -809,6 +818,8 @@ class Planner:
         g.put(f"if ({x}_bad) goto {g.label};")
         a = g.ex(low, context) if low else "I64_MIN"
         b = g.ex(high, context) if high else "I64_MAX"
+        if high:
+            g.put(f"if ({b} == I64_MAX) goto {g.label};")  # that means "no end" in the library
         if own and not piece.groups and own[0] != ("var", own[1]) and (low or high):
             ends = [low and self.own(low, *own, context), high and self.own(high, *own, context)]
             if (low is None or ends[0]) and (high is None or ends[1]):
@@ -845,7 +856,7 @@ class Planner:
                     continue
                 k = kept.index(e)
                 floats = g.type(e) == "float"
-                p = self.derived(x, f"p{k}", ("Two *", f"prefix_twos({x}->n, {x}_v{k}, {x}->order)") if floats else ("i128 *", f"prefix_sums({x}->n, {x}_v{k}, {x}->order)"))
+                p = self.derived(x, f"p{k}", ("Two *", f"prefix_twos({x}->n, {x}_v{k}, {x}->order, &{x}_bad)") if floats else ("i128 *", f"prefix_sums({x}->n, {x}_v{k}, {x}->order)"))
                 if floats:
                     g.put(f"{total.name} += two_minus({p}[{r}], {p}[{l}]);")
                 else:
@@ -910,6 +921,7 @@ class Planner:
                 continue
             mine_ = self.own(end, second, v, 0, context) if second != ("var", v) else None
             value = g.ex(end, context)
+            g.put(f"if ({value} == I64_MAX) goto {g.label};")
             if mine_ and ("var", v) in self.kept[x]:
                 o = self.derived(x, "seat", ("i64 *", f"seats({x}, {x}_v{self.kept[x].index(('var', v))}, {w})"))
                 at = g.let("i64", f"{mine_[0]} - {o}[0]")
@@ -975,10 +987,11 @@ class Planner:
         cells = [g.fresh("cell") for _ in mine]
 
         def setup(s):
+            if x:
+                g.put(f"if ({x}_bad) {s}_bad = 1;")
             for k, t in zip(cells, types):
                 size = f"{x}->n" if ranked else f"{x}->groups" if x else f"{s}_many"
                 if x:
-                    g.put(f"if ({x}_bad) {s}_bad = 1;")
                     size = f"({x}_bad ? 0 : {size})"
                 if ranked or position:
                     if summing:
@@ -1229,12 +1242,12 @@ def plain_name(v):
     return v.removesuffix("_down").rpartition("_")[0] or v
 
 
-SIGN = {"add": "+", "sub": "-", "mul": "*", "floordiv": "//", "mod": "%", "div": "/", "lt": "<", "le": "<=", "eq": "==", "ne": "!=", "and": "and", "or": "or",
+SIGN = {"add": "+", "sub": "-", "mul": "*", "floordiv": "//", "mod": "%", "div": "/", "ratio": "/", "fpow": "**", "lt": "<", "le": "<=", "eq": "==", "ne": "!=", "and": "and", "or": "or",
         "fadd": "+", "fsub": "-", "fmul": "*", "flt": "<", "fle": "<=", "feq": "==", "fne": "!="}
 
 
 LEVEL = {"or": 1, "and": 2, "not": 3, "lt": 4, "le": 4, "eq": 4, "ne": 4, "flt": 4, "fle": 4, "feq": 4, "fne": 4, "add": 5, "sub": 5, "fadd": 5, "fsub": 5,
-         "mul": 6, "fmul": 6, "div": 6, "floordiv": 6, "mod": 6, "neg": 7, "fneg": 7, "if": 0}
+         "mul": 6, "fmul": 6, "div": 6, "ratio": 6, "floordiv": 6, "mod": 6, "neg": 7, "fneg": 7, "fpow": 8, "if": 0}
 
 
 def show(e, inside=0) -> str:
@@ -1243,14 +1256,14 @@ def show(e, inside=0) -> str:
     if k in ("int", "float", "bool"):
         return str(e[1])
     if k == "var":
-        return f"len({e[1][:-3]})" if e[1].endswith("_n0") else plain_name(e[1])
+        return f"len({plain_name(e[1][:-3])})" if e[1].endswith("_n0") else f"len({plain_name(e[1][:-3])}[0])" if e[1].endswith("_n1") else plain_name(e[1])
     if k == "get" and len(e) == 3 and e[2][0] == "var" and e[2][1].startswith("at_"):
         return plain_name(e[2][1])[3:]  # for x in a: the program calls it x
     if k == "get":
         return plain_name(e[1]) + "".join(f"[{show(x)}]" for x in e[2:])
     if k == "call":
         return f"{plain_name(e[1])}({', '.join(map(show, e[2:]))})"
-    if k in ("fkey", "float_"):
+    if k in ("fkey", "float_", "exact"):
         return show(e[1], inside)
     if k == "reduce":
         loops = " ".join(f"for {plain_name(v)} in range({show(lo)}, {show(hi)})" for v, lo, hi in e[2])

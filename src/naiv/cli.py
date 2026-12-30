@@ -11,13 +11,14 @@ from importlib.resources import files
 
 from .ask import questions, spoken
 from .core import NaivError
-from .engine import load
+from .engine import load, written_type
 from .reference import python
 
 
 def sample(note, r, size):
     """A random argument for an annotation."""
-    text = ast.unparse(note).replace("typing.", "").replace("List", "list") if note else ""
+    depth, inside = written_type(ast.unparse(note)) if note else (0, "")
+    text = "list[" * depth + inside + "]" * depth
     top = r.choice([3, 10, 100, 10**6])
     one = {"int": lambda: r.randrange(-top, top), "float": lambda: r.choice([r.uniform(-top, top), float(r.randrange(-top, top))]), "bool": lambda: r.random() < 0.5,
            "str": lambda: "".join(r.choice("abc") for _ in range(size))}
@@ -45,9 +46,8 @@ def equal(x, y):
 def examine(f, cases=60, seed=0):
     """Compile one function, compare it with Python, and describe it."""
     out = {"function": f.tree.name, "line": f.tree.lineno}
-    missing = [a.arg for a in f.tree.args.args if sample(a.annotation, random.Random(0), 2) is None]
-    if missing:
-        return out | {"ok": False, "problem": f"parameter {missing[0]} has no type that naiv knows", "hint": "annotate it, for example a: list[int]"}
+    if problem := unusual(f):
+        return out | {"ok": False, "problem": problem, "hint": "annotate every parameter, for example a: list[int]"}
     r, right, compared, program = random.Random(seed), python(f), 0, None
     try:
         for k in range(cases):
@@ -70,9 +70,19 @@ def examine(f, cases=60, seed=0):
                 return out | {"ok": False, "problem": "naiv and Python disagree: please report this", "inputs": args, "naiv": got, "python": want}
     except NaivError as e:
         return out | {"ok": False, "problem": e.message, "line": e.line or out["line"], "hint": e.hint}
-    except (IndexError, ValueError, ZeroDivisionError, RecursionError) as e:
+    except (IndexError, ValueError, ZeroDivisionError, RecursionError, MemoryError) as e:
         return out | {"ok": False, "problem": f"naiv stops with {type(e).__name__} where Python has an answer: please report this"}
+    except AssertionError as e:
+        return out | {"ok": False, "problem": f"naiv stops with an internal error, please report this: {str(e).splitlines()[0] if str(e) else 'no message'}"}
     return out | {"ok": True, "compared": compared} | (program.report() if program else {})
+
+
+def unusual(f):
+    """Why random arguments cannot be made up for a function, or None."""
+    if f.tree.args.kwonlyargs or f.tree.args.vararg or f.tree.args.kwarg or f.tree.args.posonlyargs:
+        return "only plain parameters are supported"
+    missing = [a.arg for a in f.tree.args.args if sample(a.annotation, random.Random(0), 2) is None]
+    return f"parameter {missing[0]} has no type that naiv knows" if missing else None
 
 
 def check(args):
@@ -99,8 +109,8 @@ def ask(args):
     for f in load(args.file):
         if args.function not in (None, f.tree.name):
             continue
-        if missing := [a.arg for a in f.tree.args.args if sample(a.annotation, random.Random(0), 2) is None]:
-            print(f"{f.tree.name}: parameter {missing[0]} has no type that naiv knows", file=sys.stderr)
+        if problem := unusual(f):
+            print(f"{f.tree.name}: {problem}", file=sys.stderr)
             return 1
         asked, settled, tried = questions(f, args.most)
         out.append({"function": f.tree.name, "means": ast.get_docstring(f.tree) or "", "questions": [{"inputs": a, "answer": b, "settles": c} for a, b, c in asked],
@@ -109,7 +119,14 @@ def ask(args):
             print(f"{f.tree.name}" + (f": {out[-1]['means'].splitlines()[0]}" if out[-1]["means"] else ""))
             for a, b, _ in asked:
                 print(f"    {spoken(f, a)}\n        the answer is {b!r}. Right?")
-            print(f"    If so, {settled} of {tried} programs that differ in one small thing are ruled out.\n")
+            if asked:
+                rest = "" if settled == tried else " The others gave the same answers on every small input tried."
+                print(f"    If so, {settled} of {tried} programs that differ in one small thing are ruled out.{rest}\n")
+            else:
+                print("    No question found: no small input shows a difference between this program and similar ones.\n")
+    if args.function and not out:
+        print(f"naiv: no function called {args.function}", file=sys.stderr)
+        return 2
     if args.json:
         print(json.dumps(out, indent=1))
     return 0
@@ -118,11 +135,21 @@ def ask(args):
 def show_c(args):
     for f in load(args.file):
         if f.tree.name == args.function:
+            if problem := unusual(f):
+                print(f"{f.tree.name}: {problem}", file=sys.stderr)
+                return 1
             r = random.Random(1)
             print(f.program(*[sample(a.annotation, r, 5) for a in f.tree.args.args]).source)
             return 0
     print(f"naiv: no function called {args.function}", file=sys.stderr)
     return 2
+
+
+def count(text):
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return n
 
 
 def main(argv=None):
@@ -131,12 +158,12 @@ def main(argv=None):
     c = sub.add_parser("check", help="compile the functions of a file, compare them with Python, and say how their cost grows")
     c.add_argument("file")
     c.add_argument("--json", action="store_true", help="for programs and AI agents")
-    c.add_argument("--cases", type=int, default=60, help="random inputs per function (default 60)")
+    c.add_argument("--cases", type=count, default=60, help="random inputs per function (default 60)")
     c.set_defaults(do=check)
     q = sub.add_parser("ask", help="ask a few small questions that show whether a program says what was meant")
     q.add_argument("file")
     q.add_argument("function", nargs="?")
-    q.add_argument("--most", type=int, default=5, help="questions per function (default 5)")
+    q.add_argument("--most", type=count, default=5, help="questions per function (default 5)")
     q.add_argument("--json", action="store_true", help="for programs and AI agents")
     q.set_defaults(do=ask)
     s = sub.add_parser("c", help="print the C that one function becomes")
@@ -151,7 +178,10 @@ def main(argv=None):
     except NaivError as e:
         print(f"naiv: {e}", file=sys.stderr)
         return 2
-    except (OSError, SyntaxError) as e:
+    except BrokenPipeError:  # the reader has seen enough
+        sys.stderr.close()
+        return 0
+    except (OSError, SyntaxError, UnicodeDecodeError) as e:
         print(f"naiv: {e}", file=sys.stderr)
         return 2
 

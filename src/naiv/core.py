@@ -12,6 +12,9 @@ An expression is a nested tuple, so it can be compared, hashed and used as a dic
     fadd fsub fmul fneg fabs fmin2 fmax2 sqrt flt fle feq fne        the same on floating-point numbers
     ("reduce", kind, ((var, low, high), ...), (condition, ...), body, default)     kind: sum, min, max, any
     ("call", "f", argument, ...)     a recursive function, whose results are kept in a table
+    ("exact", x)  ("ratio", x, y)    a whole number as a float, which must be exact; x / y of two whole numbers, rounded once
+    ("fpow", x, y)                   a float to a power
+    ("stop",)                        a value that Python has but naiv does not: reading it ends the program with a message
 """
 from __future__ import annotations
 
@@ -39,7 +42,7 @@ def children(e):
     k = e[0]
     if k in LEAVES:
         return ()
-    if k in ("get", "call"):
+    if k in ("get", "call", "busy_get"):
         return e[2:]
     if k == "reduce":
         _, _, binders, conditions, body, default = e
@@ -52,7 +55,7 @@ def rebuild(e, f):
     k = e[0]
     if k in LEAVES:
         return e
-    if k in ("get", "call"):
+    if k in ("get", "call", "busy_get"):
         return (k, e[1], *map(f, e[2:]))
     if k == "reduce":
         _, kind, binders, conditions, body, default = e
@@ -94,6 +97,27 @@ def walk(e):
     yield e
     for c in children(e):
         yield from walk(c)
+
+
+@lru_cache(maxsize=200_000)
+def neat(e):
+    """The same expression with its indices in canonical form. The arithmetic stays as it is written, so that it cannot overflow where
+    Python's would not."""
+    return rebuild(e, tidy if e[0] in ("get", "call", "busy_get") else neat)
+
+
+@lru_cache(maxsize=200_000)
+def size(e):
+    """How many operations it takes to write an expression out."""
+    return 1 + sum(map(size, children(e)))
+
+
+def fold_and(conditions):
+    """One condition that says the same as all of these."""
+    out = None
+    for c in reversed(list(conditions)):
+        out = c if out is None else ("and", c, out)
+    return out or TRUE
 
 
 def conjuncts(e):
@@ -172,6 +196,12 @@ def tidy(e):
     if e[0] in ("add", "sub", "neg", "mul"):
         return expression(poly(e))
     return rebuild(e, tidy)
+
+
+def moves(lo, hi):
+    """Does the length of this range grow with the data? range(max(0, i - 5), i) has five items at most."""
+    lows, highs = (lo[1:] if lo[0] == "max2" else (lo,)), (hi[1:] if hi[0] == "min2" else (hi,))
+    return all(constant(combine(poly(h), poly(l), -1)) is None for h in highs for l in lows)
 
 
 # --- bounds -------------------------------------------------------------------------------------------------------------

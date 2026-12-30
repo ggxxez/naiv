@@ -1,10 +1,12 @@
 /* The run-time library of naiv. Everything here is static, so each compiled program is one self-contained file. */
 #include <math.h>
 #include <pthread.h>
+#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef int64_t i64;
 typedef uint64_t u64;
@@ -16,9 +18,23 @@ typedef double f64;
 #define I64_MAX INT64_MAX
 
 /* Why a value could not be computed. Python would raise the same kind of error. */
-enum { OK, E_INDEX, E_ZERO, E_OVERFLOW, E_EMPTY, E_DEPTH, E_MEMORY };
+enum { OK, E_INDEX, E_ZERO, E_OVERFLOW, E_EMPTY, E_DEPTH, E_MEMORY, E_ORDER, E_ODD, E_FLOAT, E_ROOT, E_LARGE };
 static int error;
 static i64 depth, fallbacks;
+
+/* Is a whole number the same as a float? */
+static int is_exact(i64 x) { return (x <= (i64)1 << 53 && x >= -((i64)1 << 53)) || (i128)(f64)x == x; }
+/* a / b rounded once, as Python does it. */
+static f64 ratio(i64 a, i64 b) {
+  if (a <= (i64)1 << 53 && a >= -((i64)1 << 53) && b <= (i64)1 << 53 && b >= -((i64)1 << 53)) return (f64)a / (f64)b;
+  u64 x = a < 0 ? -(u64)a : (u64)a, y = b < 0 ? -(u64)b : (u64)b;
+  if (!x) return b < 0 ? -0.0 : 0.0;
+  int up = __builtin_clzll(x);
+  unsigned __int128 n = (unsigned __int128)(x << up) << 64, q = n / y;
+  if (n % y) q |= 1; /* q has 64 bits or more, so the last one only breaks ties */
+  f64 r = ldexp((f64)q, -64 - up);
+  return (a < 0) != (b < 0) ? -r : r;
+}
 
 static i64 floor_div(i64 a, i64 b) { i64 q = a / b; return q - ((a % b != 0) && ((a < 0) != (b < 0))); }
 static i64 floor_mod(i64 a, i64 b) { i64 r = a % b; return r + ((r != 0 && ((r < 0) != (b < 0))) ? b : 0); }
@@ -26,9 +42,11 @@ static i64 floor_mod(i64 a, i64 b) { i64 r = a % b; return r + ((r != 0 && ((r <
 /* Memory of one run, released together. */
 static void **blocks;
 static i64 n_blocks, cap_blocks;
+static jmp_buf escape; /* where to go when memory runs out */
+static i64 room(void) { static i64 all; if (!all) all = (i64)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE); return all; }
 static void *get(i64 bytes) {
   void *p = NULL;
-  if (bytes < 0 || posix_memalign(&p, 64, bytes + 64)) { fprintf(stderr, "naiv: out of memory\n"); exit(70); }
+  if (bytes < 0 || bytes > room() || posix_memalign(&p, 64, bytes + 64)) longjmp(escape, 1);
   if (n_blocks == cap_blocks) blocks = realloc(blocks, (cap_blocks = cap_blocks * 2 + 64) * sizeof(void *));
   return blocks[n_blocks++] = p;
 }
@@ -38,8 +56,8 @@ static void release(i64 from) { while (n_blocks > from) free(blocks[--n_blocks])
 static void **lasting;
 static i64 n_lasting, cap_lasting;
 static void *keep(i64 bytes) {
-  void *p = calloc(1, bytes + 64);
-  if (!p) { fprintf(stderr, "naiv: out of memory\n"); exit(70); }
+  void *p = bytes < 0 || bytes > room() ? NULL : calloc(1, bytes + 64);
+  if (!p) longjmp(escape, 1);
   if (n_lasting == cap_lasting) lasting = realloc(lasting, (cap_lasting = cap_lasting * 2 + 64) * sizeof(void *));
   return lasting[n_lasting++] = p;
 }
@@ -47,7 +65,9 @@ static void release_all(void) { release(0); while (n_lasting) free(lasting[--n_l
 
 /* Results of a recursive function outside its table: open addressing on up to four whole-number arguments. */
 typedef struct { i64 *keys, *values; uint8_t *used; i64 cap, count; int width, brief; } Memo;
-static u64 mix(u64 h, i64 k) { h ^= (u64)k; h *= 0x9E3779B97F4A7C15ull; return h ^ (h >> 29); }
+static u64 mix(u64 h, i64 k) {
+  h ^= (u64)k; h ^= h >> 32; h *= 0x9E3779B97F4A7C15ull; h ^= h >> 29; h *= 0xBF58476D1CE4E5B9ull; return h ^ (h >> 32);
+}
 static u64 hash_key(const i64 *k, int w) { u64 h = 0x243F6A8885A308D3ull; for (int i = 0; i < w; i++) h = mix(h, k[i]); return h; }
 static i64 memo_slot(Memo *m, const i64 *k) {
   u64 at = hash_key(k, m->width) & (m->cap - 1);
@@ -80,8 +100,8 @@ static f64 from_bits(i64 b) { f64 x; memcpy(&x, &b, 8); return x; }
 /* Sorting: least significant digit first, 11 bits at a time, over the range that occurs. */
 typedef struct { u64 key; i64 at; } Keyed;
 static void sort_order(i64 n, const i64 *key, i64 *order) {
-  Keyed *from = malloc((n + 1) * sizeof(Keyed)), *to = malloc((n + 1) * sizeof(Keyed));
-  if (!from || !to) { fprintf(stderr, "naiv: out of memory\n"); exit(70); }
+  i64 mark = n_blocks;
+  Keyed *from = get((n + 1) * sizeof(Keyed)), *to = get((n + 1) * sizeof(Keyed));
   u64 low = ~(u64)0, high = 0;
   for (i64 i = 0; i < n; i++) { u64 k = (u64)key[i] ^ (1ull << 63); from[i] = (Keyed){k, i}; if (k < low) low = k; if (k > high) high = k; }
   int bits = n ? 64 - __builtin_clzll((high - low) | 1) : 0;
@@ -93,7 +113,7 @@ static void sort_order(i64 n, const i64 *key, i64 *order) {
     Keyed *t = from; from = to; to = t;
   }
   for (i64 i = 0; i < n; i++) order[i] = from[i].at;
-  free(from); free(to);
+  release(mark);
 }
 /* A whole number that orders like the float it stands for; -0.0 and 0.0 are the same. */
 static i64 float_key(f64 x) { i64 b = bits_of(x == 0 ? 0.0 : x); return b < 0 ? I64_MIN - b : b; }
@@ -156,7 +176,7 @@ static void index_finish(Index *x) {
     for (i64 i = 1; i < n && rising; i++) rising = x->raw[i - 1] <= x->raw[i];
     if (rising) for (i64 i = 0; i < n; i++) x->order[i] = i;
     else sort_order(n, x->raw, x->order);
-    x->dense = !x->width && n && rising && x->raw[n - 1] - x->raw[0] == n - 1;
+    x->dense = !x->width && n && rising && (u64)x->raw[n - 1] - (u64)x->raw[0] == (u64)n - 1;
     for (i64 i = 1; i < n && x->dense; i++) x->dense = x->raw[i] != x->raw[i - 1];
   } else for (i64 i = 0; i < n; i++) x->order[i] = i;
   if (x->width) { /* a stable pass by group keeps the keys in order */
@@ -174,7 +194,7 @@ static i64 first_at_least(const i64 *key, i64 l, i64 r, i64 x) {
   while (n > 0) { i64 h = n >> 1; if (key[l + h] < x) { l += h + 1; n -= h + 1; } else n = h; }
   return l;
 }
-/* Sorted positions [*l, *r) of the points in group g with low <= key < high. */
+/* Sorted positions [*l, *r) of the points in group g with low <= key < high. I64_MAX as `high` means that there is no upper end. */
 static void index_range(Index *x, const i64 *g, i64 low, i64 high, i64 *l, i64 *r) {
   i64 s = 0, e = x->n;
   if (x->width) {
@@ -185,7 +205,7 @@ static void index_range(Index *x, const i64 *g, i64 low, i64 high, i64 *l, i64 *
   if (x->keyed) {
     if (x->dense) {
       i64 z = x->key[0];
-      i64 a = low <= z ? 0 : low - z > e ? e : low - z, b = high <= z ? 0 : (u64)high - (u64)z > (u64)e ? e : high - z;
+      i64 a = low <= z ? 0 : (u64)low - (u64)z > (u64)e ? e : low - z, b = high == I64_MAX ? e : high <= z ? 0 : (u64)high - (u64)z > (u64)e ? e : high - z;
       *l = a; *r = b < a ? a : b; return;
     }
     i64 a = low == I64_MIN ? s : first_at_least(x->key, s, e, low), b = high == I64_MAX ? e : first_at_least(x->key, a, e, high);
@@ -223,10 +243,13 @@ static i128 *prefix_sums(i64 n, const i64 *v, const i64 *order) {
 }
 typedef struct { f64 a, b; } Two; /* an unevaluated sum of two doubles */
 static Two two_add(Two x, f64 y) { f64 s = x.a + y, t = s - x.a, e = (x.a - (s - t)) + (y - t) + x.b; f64 h = s + e; return (Two){h, e - (h - s)}; }
-static Two *prefix_twos(i64 n, const f64 *v, const i64 *order) {
+static Two *prefix_twos(i64 n, const f64 *v, const i64 *order, int *bad) {
   Two *p = get((n + 1) * 16), s = {0, 0};
+  f64 all = 0, least = INFINITY;
   p[0] = s;
-  for (i64 i = 0; i < n; i++) p[i + 1] = s = two_add(s, v[order[i]]);
+  for (i64 i = 0; i < n; i++) { f64 y = v[order[i]], size = fabs(y); p[i + 1] = s = two_add(s, y); all += size; if (size > 0 && size < least) least = size; }
+  /* The difference of two running totals must be as good as adding up the items between them, however small these are. */
+  if (!isfinite(all) || all > least * 0x1p53) *bad = 1;
   return p;
 }
 static f64 two_minus(Two x, Two y) { Two s = two_add(two_add(x, -y.a), -y.b); return s.a + s.b; }
@@ -415,14 +438,14 @@ static Prime prime_new(u64 p, u64 root) {
 }
 static u64 mont_pow(u64 a, u64 e, const Prime *m) { u64 r = mont_mul(1, m->r2, m); for (; e; e >>= 1, a = mont_mul(a, a, m)) if (e & 1) r = mont_mul(r, a, m); return r; }
 static void transform(u64 *a, i64 n, const Prime *m, int back) {
-  u64 *w = malloc((n / 2 + 1) * 8), p = m->p;
+  i64 mark = n_blocks; u64 *w = get((n / 2 + 1) * 8), p = m->p;
   u64 g = mont_pow(m->root, (p - 1) / n, m); if (back) g = mont_pow(g, p - 2, m);
   w[0] = mont_mul(1, m->r2, m); for (i64 i = 1; i < n / 2; i++) w[i] = mont_mul(w[i - 1], g, m);
   if (!back) for (i64 h = n / 2, step = 1; h; h /= 2, step *= 2) for (i64 s = 0; s < n; s += 2 * h) for (i64 i = 0; i < h; i++) {
     u64 x = a[s + i], y = a[s + i + h], t = x + y; a[s + i] = t >= p ? t - p : t; a[s + i + h] = mont_mul(x >= y ? x - y : x + p - y, w[i * step], m); }
   else for (i64 h = 1, step = n / 2; h < n; h *= 2, step /= 2) for (i64 s = 0; s < n; s += 2 * h) for (i64 i = 0; i < h; i++) {
     u64 x = a[s + i], y = mont_mul(a[s + i + h], w[i * step], m), t = x + y; a[s + i] = t >= p ? t - p : t; a[s + i + h] = x >= y ? x - y : x + p - y; }
-  free(w);
+  release(mark);
 }
 static u64 residue(i64 x, u64 p) { i64 r = x % (i64)p; return r < 0 ? r + p : r; }
 /* out[d] = sum over i of a[i] * b[i + d] when turn is 1, or of a[i] * b[na - 1 - i + d] when turn is -1. Returns 1 if it cannot be exact. */
@@ -434,11 +457,11 @@ static int correlate(const i64 *a, i64 na, const i64 *b, i64 nb, int turn, i64 *
   while (size < nb) size *= 2;
   f64 most = ma * mb * na; int two = most > 2.0e18;
   if (most > 4.0e36) return 1;
+  i64 mark = n_blocks;
   Prime m[2] = {prime_new(4179340454199820289ull, 3), prime_new(1945555039024054273ull, 5)};
   u64 *r[2];
   for (int k = 0; k <= two; k++) {
-    u64 *x = calloc(size, 8), *y = calloc(size, 8);
-    if (!x || !y) { fprintf(stderr, "naiv: out of memory\n"); exit(70); }
+    u64 *x = zeroed(size * 8), *y = zeroed(size * 8);
     for (i64 i = 0; i < na; i++) x[turn == 1 ? na - 1 - i : i] = residue(a[i], m[k].p);
     for (i64 i = 0; i < nb; i++) y[i] = residue(b[i], m[k].p);
     transform(x, size, m + k, 0); transform(y, size, m + k, 0);
@@ -446,7 +469,7 @@ static int correlate(const i64 *a, i64 na, const i64 *b, i64 nb, int turn, i64 *
     u64 scale = mont_mul(mont_pow(mont_mul(size % m[k].p, m[k].r2, m + k), m[k].p - 2, m + k), m[k].r2, m + k);
     for (i64 i = 0; i < size; i++) x[i] = mont_mul(mont_mul(x[i], y[i], m + k), scale, m + k);
     transform(x, size, m + k, 1);
-    free(y); r[k] = x;
+    r[k] = x;
   }
   int bad = 0;
   u64 inv = mont_pow(mont_mul(m[0].p % m[1].p, m[1].r2, m + 1), m[1].p - 2, m + 1);
@@ -459,6 +482,6 @@ static int correlate(const i64 *a, i64 na, const i64 *b, i64 nb, int turn, i64 *
     i128 s = v > all / 2 ? (i128)(v - all) : (i128)v;
     if (s > I64_MAX || s < I64_MIN) bad = 1; else out[i] = (i64)s;
   }
-  free(r[0]); if (two) free(r[1]);
+  release(mark);
   return bad;
 }

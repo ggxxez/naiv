@@ -11,7 +11,7 @@ import copy
 import itertools
 import random
 
-from .engine import Fast
+from .engine import Fast, written_type
 from .reference import python
 
 SWAP = {ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt, ast.Eq: ast.NotEq, ast.NotEq: ast.Eq}
@@ -51,7 +51,8 @@ def variants(tree):
 
 def small(note, r, size):
     """A tiny argument that a person can take in."""
-    text = ast.unparse(note)
+    depth, text = written_type(ast.unparse(note))
+    text = "list[" * depth + text + "]" * depth
     number = {"int": lambda: r.randrange(1, 7), "float": lambda: r.randrange(1, 13) / 2, "str": lambda: r.choice("abc"), "bool": lambda: r.random() < 0.5}
     if text == "str":
         return "".join(r.choice("abc") for _ in range(size))

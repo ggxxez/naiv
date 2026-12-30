@@ -7,7 +7,9 @@ max, products, recursive functions in both directions, and for loops that count,
 """
 import ast
 import collections
+import copy
 import faulthandler
+import inspect
 import multiprocessing
 import os
 import queue
@@ -20,8 +22,9 @@ os.environ.setdefault("NAIV_OPT", "-O0")
 from naiv.core import NaivError  # noqa: E402
 from naiv.engine import Fast  # noqa: E402
 from naiv.reference import python  # noqa: E402
+from wild import Wild, data  # noqa: E402
 
-STEP = 1_000_003
+STEP = 1_000_003  # odd, so that both kinds of programs take turns
 
 
 class Maker:
@@ -174,46 +177,74 @@ class Maker:
         return head + f"    def g(x):\n        return {r}{extra}\n    return [g(i) for i in range(n)]\n"
 
 
-def one(seed, runs=12, mark=lambda who: None):
-    """(verdict, how, program, inputs, naiv's answer, Python's answer)"""
+def source_of(seed):
+    return (Wild if seed % 2 else Maker)(random.Random(seed)).program()
+
+
+def same(got, want):
+    if isinstance(want, (list, tuple)):
+        return isinstance(got, (list, tuple)) and len(got) == len(want) and all(map(same, got, want))
+    if isinstance(got, float) or isinstance(want, float):
+        if isinstance(got, str) or isinstance(want, str):
+            return False
+        return got == want or got != got and want != want or abs(got - want) <= 1e-9 * max(abs(got), abs(want), 1e-3)
+    return got == want and isinstance(got, str) == isinstance(want, str)
+
+
+ERRORS = IndexError, ValueError, ZeroDivisionError, RecursionError, OverflowError
+
+
+def one(seed, runs=12, mark=lambda who: None, wild=None):
+    """(verdict, how, program, inputs, naiv's answer, Python's answer). Odd seeds make programs of the wild kind."""
     r = random.Random(seed)
-    text = Maker(r).program()
+    wild = seed % 2 == 1 if wild is None else wild
+    text = Wild(r).program() if wild else Maker(r).program()
     space = {}
     exec(text, space)
+    tree = next(s for s in ast.parse(text).body if isinstance(s, ast.FunctionDef) and s.name == "f")
+    for s in ast.parse(text).body:
+        if isinstance(s, ast.FunctionDef):
+            space[s.name]._naiv_tree = s
     f = Fast.__new__(Fast)
-    f.function, f.naive, f.programs, f.tree = space["f"], False, {}, ast.parse(text).body[0]
-    import inspect
-    f.signature = inspect.signature(space["f"])
+    f.function, f.naive, f.programs, f.tree, f.signature = space["f"], False, {}, tree, inspect.signature(space["f"])
     right = python(f)
-    slow, lenient = 0, False
+    slow, lenient, refused = 0, False, None
     how = set()
     for _ in range(runs):
-        n, top = r.choice([0, 1, 2, 3, 5, 8, 12]), r.choice([2, 4, 10, 10, 10**6])
-        args = [r.randrange(-top, top) for _ in range(n)], [r.randrange(-top, top) for _ in range(n)], r.randrange(0, 5)
+        if wild:
+            args = data(r)
+        else:
+            n, top = r.choice([0, 1, 2, 3, 5, 8, 12]), r.choice([2, 4, 10, 10, 10**6])
+            args = [r.randrange(-top, top) for _ in range(n)], [r.randrange(-top, top) for _ in range(n)], r.randrange(0, 5)
         mark("Python")
         try:
-            want = right(*args)
-        except (IndexError, ValueError, ZeroDivisionError, RecursionError) as e:
-            want = type(e).__name__
+            want = right(*copy.deepcopy(args))
+        except (*ERRORS, NameError) as e:
+            want = type(e)
         mark("naiv")
         try:
             got = f(*args)
-        except NaivError as e:
-            return "refused", str(e)[:80], text, None, None, None
+        except NaivError as e:  # a program may be refused for some inputs only, such as a nan
+            refused = str(e).replace("\n", " ")[:110]
+            continue
         except OverflowError:
             continue
-        except (IndexError, ValueError, ZeroDivisionError, RecursionError) as e:
-            got = type(e).__name__
+        except ERRORS as e:
+            got = type(e)
         except AssertionError as e:
             return "broken", str(e)[:1500], text, args, None, None
         p = f.program(*args)
-        slow += getattr(p, "fallbacks", 0) > 0 and not isinstance(want, str)
+        slow += getattr(p, "fallbacks", 0) > 0 and not isinstance(want, type)
         how |= {x["how"].split(" ")[0] + (" " + x["how"].split(" ")[1] if " " in x["how"] else "") for x in p.notes}
-        if isinstance(want, str) and not isinstance(got, str):
+        if isinstance(want, type) and not isinstance(got, type):
             lenient = True  # Python stops with an error in a condition that naiv never had to look at
             continue
-        if got != want:
+        if isinstance(want, type) and isinstance(got, type):
+            continue
+        if isinstance(got, type) or not same(got, want):
             return "WRONG", "; ".join(sorted(how)), text, args, got, want
+    if refused and not how:
+        return "refused", refused, text, None, None, None
     return "right" + (" (fell back)" if slow else "") + (" (no error)" if lenient else ""), "; ".join(sorted(how)) or "loop", text, None, None, None
 
 
@@ -225,7 +256,7 @@ def work(first, end, now, box):
         try:
             out = one(seed, mark=lambda who: setattr(now, "value", seed if who == "naiv" else -seed))
         except Exception as e:  # noqa: BLE001
-            out = "crashed", f"{type(e).__name__}: {e}", Maker(random.Random(seed)).program(), None, None, None
+            out = "crashed", f"{type(e).__name__}: {e}", source_of(seed), None, None, None
         faulthandler.cancel_dump_traceback_later()
         box.put((seed, *out))
         seed += STEP
@@ -257,12 +288,13 @@ def main():
             if p.exitcode:
                 seed = abs(now[k].value)
                 verdict = "stopped" if now[k].value > 0 else "too slow in Python"
-                found.append((seed, verdict, f"exit code {p.exitcode}", Maker(random.Random(seed)).program(), None, None, None))
+                found.append((seed, verdict, f"exit code {p.exitcode}", source_of(seed), None, None, None))
                 if time.time() < end:
                     running[k] = start(k, seed + STEP)
     print(len(found), "programs:", dict(collections.Counter(x[1] for x in found)))
     print("algorithms:", dict(collections.Counter(h for x in found if x[1].startswith("right") for h in x[2].split("; ")).most_common()))
-    print("refused:", collections.Counter(x[2] for x in found if x[1] == "refused").most_common(5))
+    refused = [x for x in found if x[1] == "refused"]
+    print(f"refused: {len(refused)};", collections.Counter(x[2].split(": ", 1)[-1][:60] for x in refused).most_common(12))
     bad = [x for x in found if x[1] in ("WRONG", "broken", "crashed", "stopped")]
     for x in sorted(bad, key=lambda x: (x[1] != "WRONG", len(x[3])))[:int(os.environ.get("SHOW", "5"))]:
         print(f"\n--- seed {x[0]}: {x[1]} ({x[2]})\n{x[3]}  inputs {x[4]}\n  naiv   {x[5]}\n  Python {x[6]}")

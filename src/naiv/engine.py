@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import ctypes
 import functools
 import hashlib
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import textwrap
 import threading
+import tokenize
 from array import array
 
 from .core import NaivError
@@ -19,7 +21,10 @@ from .front import BOOL, FLOAT, INT, TEXT, Array, Front
 from .gen import Gen, written_depth
 
 ERRORS = {1: (IndexError, "list index out of range"), 2: (ZeroDivisionError, "division by zero"), 3: (OverflowError, "a result does not fit in 64 bits"),
-          4: (ValueError, "min() or max() of nothing, and no default"), 5: (RecursionError, "a function keeps calling itself"), 6: (MemoryError, "a table would be too large")}
+          4: (ValueError, "min() or max() of nothing, and no default"), 5: (RecursionError, "a function keeps calling itself"), 6: (MemoryError, "there is not enough memory"),
+          7: (NaivError, "a table entry is read before the loop has filled it"), 9: (OverflowError, "a whole number above 2**53 meets a float, which cannot hold it exactly"),
+          10: (ValueError, "the root of a negative number"), 11: (OverflowError, "a power is too large for a float")}
+MEMORY, ODD = 6, 8  # out of memory; an infinity or a nan in the data
 
 
 class Cell(ctypes.Structure):
@@ -52,43 +57,111 @@ def build(source: str) -> ctypes.CDLL:
     return ctypes.CDLL(str(target))
 
 
-def kind_of(name, value):
-    """The type of an argument: a scalar type, or an Array for a list."""
+def kind_of(name, value, note=None):
+    """The type of an argument: a scalar type, or an Array for a list. The annotation decides where the value leaves it open."""
+    wanted = written_type(note)
     if isinstance(value, bool):
         return BOOL
     if isinstance(value, int):
-        return INT
+        return FLOAT if wanted == (0, "float") and abs(value) <= EXACT else INT
     if isinstance(value, float):
         return FLOAT
     if isinstance(value, str):
-        return Array(name, TEXT, [("var", f"{name}_n0")])
+        return Array(name, TEXT, [("var", f"{name}_n0")], letters=True)
     if hasattr(value, "tolist") and hasattr(value, "dtype"):
         value = value.tolist()
     if isinstance(value, (list, tuple, range, array)):
         flat, rows = value, None
         if len(value) and isinstance(value[0], (list, tuple)):
-            rows = len(value[0])
-            if any(len(r) != rows for r in value):
+            if any(not isinstance(r, (list, tuple)) or len(r) != len(value[0]) for r in value):
                 raise NaivError(f"the rows of {name} differ in length")
+            rows = len(value[0])
             flat = [x for r in value for x in r]
-        types = {type(x) for x in flat}
+        elif not len(value) and wanted[0] == 2:
+            rows = 0
+        types = {type(x) for x in flat} if not isinstance(value, range) else {int}
         t = TEXT if types == {str} else FLOAT if float in types and types <= {int, float, bool} else INT if types <= {int, bool} else None
         if t is None:
             raise NaivError(f"{name} holds {', '.join(sorted(x.__name__ for x in types))}", hint="lists may hold whole numbers, floats or strings, but not a mixture")
-        if types == {bool}:
-            t = INT
-        return Array(name, t, [("var", f"{name}_n0")] if rows is None else [("var", f"{name}_n0"), ("int", rows)])
+        if not types and wanted[1] in ("float", "str"):
+            t = FLOAT if wanted[1] == "float" else TEXT
+        elif t == INT and wanted[1] == "float" and max(map(abs, flat)) <= EXACT:
+            t = FLOAT
+        if t == FLOAT and int in types and any(type(x) is int and abs(x) > EXACT for x in flat):
+            raise OverflowError(f"{name} holds floats and a whole number above 2**53, which a float cannot hold exactly")
+        sizes = [("var", f"{name}_n0")]
+        if rows is not None:  # rows of a few items are points or pairs, and their length is part of the program
+            sizes.append(("int", rows) if rows <= 8 else ("var", f"{name}_n1"))
+        return Array(name, t, sizes)
     raise NaivError(f"{name} is a {type(value).__name__}", hint="arguments may be numbers, strings, lists, and lists of equally long lists")
+
+
+EXACT = 1 << 53
+
+
+@functools.lru_cache(maxsize=1000)
+def written_type(note):
+    """(how many lists deep, what they hold) of an annotation such as "list[list[int]]"."""
+    text, depth = (note or "").replace("typing.", "").replace(" ", "").strip("'\""), 0
+    while text.partition("[")[0].lower() in ("list", "sequence", "tuple", "iterable") and text.endswith("]"):
+        text, depth = text.partition("[")[2][:-1].removesuffix(",..."), depth + 1
+    return depth, text
+
+
+class Outside:
+    """What a function sees of the world around it: the function it was made in, and its module."""
+
+    def __init__(self, function, used):
+        self.function, self.used = function, used  # used: (outside, name, value) of all that was looked up, to notice a change
+
+    def raw(self, name):
+        free = self.function.__code__.co_freevars
+        if name in free and self.function.__closure__:
+            try:
+                return self.function.__closure__[free.index(name)].cell_contents
+            except ValueError:
+                return None
+        return self.function.__globals__.get(name)
+
+    def find(self, name):
+        value = self.raw(name)
+        self.used.append((self, name, copy.deepcopy(value) if isinstance(value, (list, tuple)) else value))
+        if isinstance(value, Fast):
+            value = value.function
+        if isinstance(value, functools._lru_cache_wrapper):
+            value = value.__wrapped__
+        if inspect.isfunction(value):
+            try:
+                tree = getattr(value, "_naiv_tree", None) or ast.parse(textwrap.dedent(inspect.getsource(value))).body[0]
+            except (OSError, TypeError, SyntaxError):
+                return None
+            if isinstance(tree, ast.FunctionDef):
+                tree.outside = Outside(value, self.used)
+                return tree
+            return None
+        return value
+
+    @staticmethod
+    def same(used):
+        """Is everything that was looked up still what it was?"""
+        for outside, name, value in used:
+            now = outside.raw(name)
+            if now is not value and not (type(now) is type(value) and isinstance(now, (bool, int, float, str, list, tuple)) and now == value):
+                return False
+        return True
 
 
 class Program:
     """One function compiled for one combination of argument types."""
 
-    def __init__(self, tree: ast.FunctionDef, kinds, lookup=None, fast=True, naturals=()):
+    def __init__(self, tree: ast.FunctionDef, kinds, outside=None, fast=True, naturals=(), odd=0):
         from .plan import Planner
-        self.unit = Front(kinds, lookup, naturals).function(tree)
+        self.unit = Front(kinds, outside, naturals, odd).function(tree)
+        self.used = outside.used if outside else []
+        self.given = len(kinds)
         self.gen = Gen(self.unit, None)
-        if fast:
+        self.gen.odd = odd
+        if fast and not odd:
             self.gen.planner = Planner(self.gen)
         self.source = self.gen.program()
         self.notes = self.gen.notes
@@ -100,8 +173,8 @@ class Program:
     def report(self) -> dict:
         """What the compiler did, as plain data."""
         steps = list(dict.fromkeys(n["how"] for n in self.notes))
-        logs = any(w in s for s in steps for w in ("sorted", "tree", "sweep", "wavelet", "convolution"))
-        return {"as_written": growth(self.written, False), "runs_in": growth(self.runs, logs), "faster": self.runs < self.written, "steps": steps,
+        logs = self.gen.sorts or any(w in s for s in steps for w in ("sorted", "tree", "sweep", "wavelet", "convolution"))
+        return {"as_written": growth(self.written, self.gen.sorts and self.written == 1), "runs_in": growth(self.runs, logs), "faster": self.runs < self.written, "steps": steps,
                 "why_not": self.why_not() if self.runs > 1 else []}
 
     def why_not(self):
@@ -112,13 +185,15 @@ class Program:
     def __call__(self, values):
         if self.library is None:
             self.library = build(self.source)
-        words = sorted({x for v, (_, k) in zip(values, self.unit.params) if isinstance(k, Array) and k.type == TEXT for x in (v if isinstance(v, str) else flatten(v))}
-                       | {k[1] for _, k in self.unit.params if isinstance(k, tuple)})
+        values = dict(zip((n for n, _ in self.unit.params), values)) | self.unit.given
+        constants = {n: k[1] if k[0] == "constant" else values[k[1]] for n, k in self.unit.params if isinstance(k, tuple)}
+        words = sorted({x for n, k in self.unit.params if isinstance(k, Array) and k.type == TEXT for x in (values[n] if isinstance(values[n], str) else flatten(values[n]))} | {*constants.values()})
         rank = {w: i for i, w in enumerate(words)}
         cells, kept = (Cell * max(1, len(self.unit.params)))(), []
-        for cell, (name, kind), value in zip(cells, self.unit.params, [*values, *[None] * len(self.unit.params)]):
+        for cell, (name, kind) in zip(cells, self.unit.params):
+            value = values.get(name)
             if isinstance(kind, tuple):
-                cell.i = rank[kind[1]]
+                cell.i = rank[constants[name]]
             elif isinstance(kind, Array):
                 if hasattr(value, "tolist"):
                     value = value.tolist()
@@ -126,7 +201,7 @@ class Program:
                 try:
                     data = array("d", flat) if kind.type == FLOAT else array("q", [rank[x] for x in flat] if kind.type == TEXT else flat)
                 except OverflowError:
-                    raise OverflowError(f"{name} holds a number that does not fit in 64 bits") from None
+                    raise OverflowError(f"{name.removesuffix('_p')} holds a number that does not fit in 64 bits") from None
                 kept.append(data)
                 cell.p, cell.n[0] = data.buffer_info()[0], len(value)
                 cell.n[1] = len(value[0]) if len(kind.sizes) == 2 and value else 0
@@ -134,16 +209,18 @@ class Program:
                 cell.f = value
             else:
                 if not -(1 << 63) <= value < 1 << 63:
-                    raise OverflowError(f"{name} does not fit in 64 bits")
+                    raise OverflowError(f"{name.removesuffix('_p')} does not fit in 64 bits")
                 cell.i = value
         out = (Cell * len(self.unit.results))()
         with self.lock:
             code = self.library.naiv_run(cells, out)
             try:
+                if code == ODD:
+                    raise Odd
                 if code:
                     kind, text = ERRORS[code]
                     raise kind(text)
-                results = [self.result(o, r) for o, r in zip(out, self.unit.results)]
+                results = [self.result(o, r, words) for o, r in zip(out, self.unit.results)]
                 self.fallbacks = self.library.naiv_fallbacks()
             finally:
                 self.library.naiv_free()
@@ -151,14 +228,20 @@ class Program:
         return tuple(results) if self.unit.shape == "tuple" else results[0]
 
     @staticmethod
-    def result(cell, r):
+    def result(cell, r, words):
         if isinstance(r, Array):
             n, m = cell.n[0], cell.n[1] if len(r.sizes) == 2 else None
             t = ctypes.c_double if r.type == FLOAT else ctypes.c_int64 if r.type != BOOL else ctypes.c_int
             data = (t * (n * (m or 1) if m is not None else n)).from_address(cell.p) if n else []
-            data = [bool(x) for x in data] if r.type == BOOL else list(data)
+            data = [bool(x) for x in data] if r.type == BOOL else [words[x] for x in data] if r.type == TEXT else list(data)
+            if r.letters:
+                return "".join(data)
             return data if m is None else [data[k * m:(k + 1) * m] for k in range(n)]
-        return cell.f if r[1] == FLOAT else bool(cell.i) if r[1] == BOOL else cell.i
+        return cell.f if r[1] == FLOAT else bool(cell.i) if r[1] == BOOL else words[cell.i] if r[1] == TEXT else cell.i
+
+
+class Odd(Exception):
+    """The data holds an infinity or a nan."""
 
 
 def growth(power, logs):
@@ -175,6 +258,8 @@ class Fast:
 
     def __init__(self, function, naive=False):
         functools.update_wrapper(self, function)
+        if not inspect.isfunction(function):
+            raise NaivError(f"{getattr(function, '__name__', function)} is not a plain Python function", hint="put @fast directly above def, below any other decorator")
         self.function, self.naive, self.programs = function, naive, {}
         try:
             self.tree = ast.parse(textwrap.dedent(inspect.getsource(function))).body[0]
@@ -182,31 +267,45 @@ class Fast:
             raise NaivError(f"the source of {function.__name__} is not available") from None
         self.signature = inspect.signature(function)
 
-    def lookup(self, name):
-        value = self.function.__globals__.get(name)
-        if value is None and self.function.__closure__:
-            value = dict(zip(self.function.__code__.co_freevars, (c.cell_contents for c in self.function.__closure__))).get(name)
-        if isinstance(value, Fast):
-            return value.tree
-        if inspect.isfunction(value):
-            return ast.parse(textwrap.dedent(inspect.getsource(value))).body[0]
-        return value
-
     def program(self, *args, **named) -> Program:
         bound = self.signature.bind(*args, **named)
         bound.apply_defaults()
-        kinds = [(n, kind_of(n, v)) for n, v in bound.arguments.items()]
+        return self.compiled(bound.arguments)
+
+    def compiled(self, arguments, naive=False, odd=0) -> Program:
+        """The program for arguments of these types."""
+        kinds = [(n, kind_of(f"{n}_p", v, self.notes().get(n))) for n, v in arguments.items()]
         # Whether a number is negative decides what a[i:i + k] means, so each sign gets its own program.
-        naturals = {n for n, v in bound.arguments.items() if isinstance(v, int) and v >= 0}
-        key = tuple((n, (k, n in naturals) if isinstance(k, str) else (k.type, len(k.sizes), k.sizes[-1])) for n, k in kinds)
-        if key not in self.programs:
-            self.programs[key] = Program(self.tree, kinds, self.lookup, not self.naive, naturals)
+        naturals = {n for n, v in arguments.items() if isinstance(v, int) and v >= 0}
+        key = naive, odd, tuple((n, (k, n in naturals) if isinstance(k, str) else (k.type, k.letters, len(k.sizes), k.sizes[-1])) for n, k in kinds)
+        if key not in self.programs or not Outside.same(self.programs[key].used):
+            self.programs[key] = Program(self.tree, kinds, Outside(self.function, []), not (self.naive or naive), naturals, odd)
         return self.programs[key]
+
+    def notes(self):
+        """The annotations as they are written."""
+        if "_notes" not in self.__dict__:
+            self._notes = {a.arg: ast.unparse(a.annotation) for a in (*self.tree.args.posonlyargs, *self.tree.args.args, *self.tree.args.kwonlyargs) if a.annotation}
+        return self._notes
 
     def __call__(self, *args, **named):
         bound = self.signature.bind(*args, **named)
         bound.apply_defaults()
-        return self.program(*args, **named)(list(bound.arguments.values()))
+        values = list(bound.arguments.values())
+        try:
+            return self.compiled(bound.arguments)(values)
+        except Odd:  # with an infinity or a nan in the data, only the order that Python takes gives what Python gives
+            return self.compiled(bound.arguments, odd=2 if any(has_nan(v) for v in values) else 1)(values)
+        except MemoryError:  # the faster algorithms need more room than the loops do
+            if self.naive:
+                raise
+            return self.compiled(bound.arguments, naive=True)(values)
+
+
+def has_nan(value):
+    if hasattr(value, "tolist"):
+        value = value.tolist()
+    return any(x != x for x in flatten(value)) if isinstance(value, (list, tuple, array)) else value != value
 
 
 def fast(function):
@@ -216,22 +315,44 @@ def fast(function):
 
 def load(path):
     """The functions of a Python file, without running the file: a list of Fast objects in order, by name."""
-    tree = ast.parse(pathlib.Path(path).read_text(), str(path))
-    space, out = {"__name__": "naiv_program"}, []
-    kept = [s for s in tree.body if isinstance(s, (ast.FunctionDef, ast.Import, ast.ImportFrom)) or isinstance(s, (ast.Assign, ast.AnnAssign)) and isinstance(s.value, ast.Constant)]
-    for s in kept:
+    with tokenize.open(path) as f:
+        tree = ast.parse(f.read(), str(path))
+    space, out, kept = {"__name__": "naiv_program"}, [], []
+    for s in tree.body:
         if isinstance(s, (ast.Import, ast.ImportFrom)):
             names = [a.name for a in s.names] if isinstance(s, ast.Import) else [s.module]
-            if not set(names) <= {"functools", "itertools", "math", "typing", "naiv", "__future__"}:
+            if not set(names) <= {"functools", "itertools", "math", "typing", "naiv", "__future__", "collections.abc"}:
                 raise NaivError(f"import of {', '.join(map(str, names))}", s.lineno, "a naiv program may only import functools, itertools, math and typing")
-        if isinstance(s, ast.FunctionDef):
+            kept.append(s)
+        elif isinstance(s, ast.FunctionDef):
             s.decorator_list = []
-    exec(compile(ast.Module(kept, []), str(path), "exec"), space)
-    trees = {s.name: s for s in kept if isinstance(s, ast.FunctionDef)}
-    for name, s in trees.items():
-        f = Fast.__new__(Fast)
-        functools.update_wrapper(f, space[name])
-        f.function, f.naive, f.programs, f.tree, f.signature = space[name], False, {}, s, inspect.signature(space[name])
-        f.lookup = lambda n, space=space: trees.get(n, space.get(n) if isinstance(space.get(n), (bool, int, float)) else None)
-        out.append(f)
+            kept.append(s)
+        elif isinstance(s, (ast.Assign, ast.AnnAssign)) and s.value is not None and plain(s.value):
+            kept.append(s)
+    try:
+        exec(compile(ast.Module(kept, []), str(path), "exec"), space)
+    except (NameError, ArithmeticError, TypeError, ValueError, AttributeError) as e:
+        raise NaivError(f"the file cannot be loaded: {e}", hint="outside its functions, a file may only define constants made of numbers, texts and lists") from None
+    for s in kept:
+        if isinstance(s, ast.FunctionDef) and space.get(s.name) is not None:
+            space[s.name]._naiv_tree = s
+    for s in kept:
+        if isinstance(s, ast.FunctionDef) and space[s.name]._naiv_tree is s:
+            f = Fast.__new__(Fast)
+            functools.update_wrapper(f, space[s.name])
+            f.function, f.naive, f.programs, f.tree, f.signature = space[s.name], False, {}, s, inspect.signature(space[s.name])
+            out.append(f)
     return out
+
+
+def plain(n):
+    """Is this a constant expression that is safe to work out?"""
+    if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Pow, ast.LShift)):
+        return plain(n.left) and isinstance(n.right, ast.Constant) and isinstance(n.right.value, (int, float)) and abs(n.right.value) <= 1000
+    if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mult) and (isinstance(n.left, (ast.List, ast.Tuple)) or isinstance(n.right, (ast.List, ast.Tuple))):
+        return all(plain(x) for x in (n.left, n.right)) and any(isinstance(x, ast.Constant) and isinstance(x.value, int) and x.value <= 10**6 for x in (n.left, n.right))
+    if isinstance(n, ast.Call):
+        return isinstance(n.func, ast.Name) and n.func.id == "float" and all(isinstance(a, ast.Constant) for a in n.args) and not n.keywords
+    if isinstance(n, ast.Attribute):
+        return isinstance(n.value, ast.Name) and n.value.id == "math"
+    return isinstance(n, (ast.Constant, ast.Name, ast.UnaryOp, ast.BinOp, ast.List, ast.Tuple)) and all(plain(x) for x in ast.iter_child_nodes(n) if isinstance(x, ast.expr))

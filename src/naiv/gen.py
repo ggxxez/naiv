@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections import namedtuple
 
-from .core import ONE, ZERO, NaivError, bound, children, combine, constant, expression, free, poly, substitute, tables, tidy, walk
+from .core import ONE, ZERO, bound, children, combine, constant, expression, free, moves, poly, tables, tidy, walk
 from .front import BOOL, FLOAT, INT, Array, Unit
 from .plan import Loop
 
@@ -15,9 +15,10 @@ Total = namedtuple("Total", "kind type name")  # what a reduction has found so f
 
 C_TYPE = {INT: "i64", FLOAT: "f64", BOOL: "int", "text": "i64"}
 COMPARE = {"lt": "<", "le": "<=", "eq": "==", "ne": "!=", "flt": "<", "fle": "<=", "feq": "==", "fne": "!="}
-FLOATS = {"float", "float_", "fadd", "fsub", "fmul", "div", "fneg", "fabs", "fmin2", "fmax2", "sqrt"}
+FLOATS = {"float", "float_", "exact", "ratio", "fpow", "fadd", "fsub", "fmul", "div", "fneg", "fabs", "fmin2", "fmax2", "sqrt"}
 CHECKED = {"add": "add", "sub": "sub", "mul": "mul"}
-MOST = 1 << 34  # entries in one table
+MOST = 1 << 34  # entries in one list
+TABLE = 1 << 26  # entries in the table of a recursive function; beyond that each result is kept when it is asked for
 
 
 class Gen:
@@ -34,7 +35,9 @@ class Gen:
         self.loops = []  # the C loops around the code being written
         self.prologue = []  # lines that run before the current statement
         self.building, self.building_vars = set(), set()  # the recursive function whose table is being filled
-        self.notes = []  # what the optimiser did, for `naiv explain`
+        self.notes = []  # what the optimiser did, for `naiv check`
+        self.sorts = False  # whether anything is sorted
+        self.odd = False  # whether infinities and nans are allowed in the data
         self.deepest = 0  # most loops around one another that the compiled program runs, when all goes well
 
     # --- writing C ----------------------------------------------------------------------------------------------------
@@ -96,9 +99,15 @@ class Gen:
         """
         k = e[0]
         if k == "int":
+            if not -(1 << 63) <= e[1] < 1 << 63:
+                self.put(self.fail("E_OVERFLOW"))
+                return "INT64_C(0)"
             return f"INT64_C({e[1]})" if e[1] != -(1 << 63) else "I64_MIN"
         if k == "float":
-            return "INFINITY" if e[1] == float("inf") else repr(e[1]) if e[1] == e[1] else "NAN"
+            return {float("inf"): "INFINITY", float("-inf"): "(-INFINITY)"}.get(e[1], "NAN" if e[1] != e[1] else f"({e[1]!r})" if str(e[1])[0] == "-" else repr(e[1]))
+        if k == "stop":
+            self.put(self.fail("E_ORDER"))
+            return "0"
         if k == "bool":
             return "1" if e[1] else "0"
         if k == "var":
@@ -119,11 +128,28 @@ class Gen:
             a, b = self.ex(e[1], context), self.ex(e[2], context)
             self.put(f"if (unlikely({b} == 0)) {self.fail('E_ZERO')}")
             return self.let("f64", f"{a} / {b}")
+        if k == "ratio":
+            a, b = self.ex(e[1], context), self.ex(e[2], context)
+            self.put(f"if (unlikely({b} == 0)) {self.fail('E_ZERO')}")
+            return self.let("f64", f"ratio({a}, {b})")
+        if k == "exact":
+            a = self.ex(e[1], context)
+            t = self.let("f64", f"(f64){a}")
+            self.put(f"if (unlikely(!is_exact({a}))) {self.fail('E_FLOAT')}")
+            return t
+        if k == "fpow":
+            a, b = self.ex(e[1], context), self.ex(e[2], context)
+            self.put(f"if (unlikely({a} == 0 && {b} < 0)) {self.fail('E_ZERO')}", f"if (unlikely({a} < 0 && {b} != floor({b}))) {self.fail('E_ROOT')}")
+            t = self.let("f64", f"pow({a}, {b})")
+            self.put(f"if (unlikely(isinf({t}) && !isinf({a}) && !isinf({b}))) {self.fail('E_LARGE')}")
+            return t
         if k in ("floordiv", "mod"):
             a, b = self.ex(e[1], context), self.ex(e[2], context)
             if e[2][0] == "int" and e[2][1] > 0:
                 return self.let("i64", f"floor_{'div' if k == 'floordiv' else 'mod'}({a}, {b})")
             self.put(f"if (unlikely({b} == 0)) {self.fail('E_ZERO')}")
+            if k == "mod":
+                return self.let("i64", f"{b} == -1 ? 0 : floor_mod({a}, {b})")
             self.put(f"if (unlikely({b} == -1 && {a} == I64_MIN)) {self.fail('E_OVERFLOW')}")
             return self.let("i64", f"floor_{'div' if k == 'floordiv' else 'mod'}({a}, {b})")
         if k == "abs":
@@ -133,7 +159,7 @@ class Gen:
         if k in ("fabs", "sqrt"):
             a = self.ex(e[1], context)
             if k == "sqrt":
-                self.put(f"if (unlikely({a} < 0)) {self.fail('E_ZERO')}")
+                self.put(f"if (unlikely({a} < 0)) {self.fail('E_ROOT')}")
             return self.let("f64", f"{k}({a})")
         if k == "fneg":
             return self.let("f64", f"-{self.ex(e[1], context)}")
@@ -314,7 +340,7 @@ class Gen:
     def harmless(self, e, context):
         """Certain not to stop with an error, apart from overflow."""
         k = e[0]
-        if k in ("call", "reduce", "div", "sqrt", "fkey") or k in ("floordiv", "mod") and not (e[2][0] == "int" and e[2][1]):
+        if k in ("call", "reduce", "div", "ratio", "exact", "fpow", "stop", "sqrt", "fkey") or k in ("floordiv", "mod") and not (e[2][0] == "int" and e[2][1]):
             return False
         if k == "get":
             a = self.arrays[e[1]]
@@ -341,11 +367,16 @@ class Gen:
                 self.put(f"if (!{self.ex(c, inner)}) break;")
         x = self.ex(body, inner)
         self.put(f"if ({x}) {{ {total.name} = 1; goto {done}; }}") if kind == "any" else self.add(total, x)
+        # The first step that qualifies is the smallest one: `break` stops there, and so do we.
+        first = kind in ("min", "max") and len(binders) == 1 and (kind == "max") == binders[0][0].endswith("_down") and body[0] in ("var", "add") \
+            and constant(combine(poly(body), poly(("var", binders[0][0])), -1)) is not None
+        if first:
+            self.put(f"goto {done};")
         if not binders:
             self.put("} while (0);")
         for _ in binders:
             self.close()
-        if kind == "any":
+        if kind == "any" or first:
             self.put(f"{done}:;")
 
     # --- the program --------------------------------------------------------------------------------------------------
@@ -405,7 +436,10 @@ class Gen:
         self.put(f"if ({' > ' + str(MOST) + ' || '}{sizes[0]} > {MOST}) {self.fail('E_MEMORY')}".replace("( > " + str(MOST) + " || ", "("),
                  f"{a.name} = get(({cells}) * 8); {a.name}_bad = NULL;")
         if a.kind == "sorted":
+            if a.body in self.failing:
+                self.put(f"if ({a.body}_fail) {{ {a.name}_fail = {a.body}_fail; {sizes[0]} = 0; }}", f"for (i64 i = 0; i < {sizes[0]}; i++) if ({a.body}_bad && {a.body}_bad[i]) {{ {a.name}_fail = {a.body}_bad[i]; {sizes[0]} = 0; }}")
             self.put(f"sort_{'f64' if a.type == FLOAT else 'i64'}({a.name}, {a.body}, {cells});")
+            self.deepest, self.sorts = max(self.deepest, 1), True
             return
         self.types |= {n: INT for n in sizes}
         context, bad = (), self.fresh("bad")
@@ -456,7 +490,7 @@ class Gen:
         found = list(self.calls(a.name))
         known = self.types.keys() | {s[1] for x in self.arrays.values() for s in x.sizes if s[0] == "var"}
         for d, v in enumerate(a.vars):
-            tops, bottoms, up, down, below = [], [], False, False, 0
+            tops, bottoms, up, down = [], [], False, False
             for args, ranges, own in found:
                 x = args[d]
                 if not own:
@@ -468,7 +502,7 @@ class Gen:
                     continue
                 c = constant(step)
                 if c is not None:
-                    up, down, below = up or c < 0, down or c > 0, min(below, c)
+                    up, down = up or c < 0, down or c > 0
                     continue
                 high = bound(expression(step), ranges, True)
                 low = bound(expression(step), ranges, False)
@@ -490,6 +524,14 @@ class Gen:
             tops = [t for t in tops if t is not None and free(t) <= known]
             bottoms = [b for b in bottoms if b is not None and free(b) <= known]
             if not tops:
+                # The arguments come from the data: the largest one of a list that is there already will do.
+                inputs = {n for n, k in self.unit.params if isinstance(k, Array)}
+                for args, ranges, own in found:
+                    if not own and len(ranges) == 1 and tables(args[d]) <= inputs and not any(x[0] == "reduce" for x in walk(args[d])):
+                        (w, (lo, hi)), = ranges.items()
+                        if not free(args[d]) - known - {w} and not (free(lo) | free(hi)) - known:
+                            tops.append(("reduce", "max", ((w, lo, hi),), (), args[d], ("int", -1)))
+            if not tops:
                 tops = [("int", 1023)]
             top, bottom = tops[0], ZERO
             for t in tops[1:]:
@@ -498,8 +540,6 @@ class Gen:
             for b in bottoms:
                 if (constant(poly(b)) or 0) < 0:
                     bottom = ("int", max(-64, min(constant(poly(b)), bottom[1])))
-            if below < 0 and up:
-                bottom = ("add", bottom, ("int", below)) if bottom != ZERO else ("int", max(below, -64))
             out.append((tidy(bottom), tidy(top), not (down and not up)))
         return out
 
@@ -521,7 +561,7 @@ class Gen:
         cells = " * ".join(self.size(a, d) for d in range(len(shape)))
         self.globals.append(f"static {ctype} *{n}; static uint8_t *{n}_state; static Memo {n}_memo = {{.width = {len(a.vars)}}};")
         self.globals.append(f"static int {n}_slow({', '.join(f'i64 {v}' for v in a.vars)}, {ctype} *result);")
-        self.put(f"if ((f64){' * (f64)'.join(self.size(a, d) for d in range(len(shape)))} > {MOST}.0) {self.fail('E_MEMORY')}",
+        self.put(f"if ((f64){' * (f64)'.join(self.size(a, d) for d in range(len(shape)))} > {TABLE}.0) {' '.join(f'{self.size(a, d)} =' for d in range(len(shape)))} 0;",
                  f"{n} = get(({cells}) * 8); {n}_state = zeroed({cells}); {n}_memo.cap = {n}_memo.count = 0;")
         # The definition itself, for arguments outside the table and for entries that failed.
         slow = []
@@ -560,26 +600,26 @@ class Gen:
         out = [head, *self.globals]
         for title, lines in self.functions:
             out += [title, *lines, "}"]
+        if not self.odd:
+            floats = [name for name, kind in self.unit.params if (kind.type if isinstance(kind, Array) else self.types[name]) == FLOAT]
+            for name in floats:
+                a = self.arrays.get(name)
+                params.append(f"if (!isfinite({name})) return E_ODD;" if a is None else f"for (i64 i = 0; i < {' * '.join(self.size(a, d) for d in range(len(a.sizes)))}; i++) if (!isfinite({name}[i])) return E_ODD;")
         out += ["typedef struct { void *p; i64 n[2]; i64 i; f64 f; i64 type; } Cell;", "typedef struct { Cell *in, *out; int result; } Job;",
                 "static int compute(Cell *in, Cell *out) {", *params, *self.main, "return OK;", "failed: return error ? error : E_INDEX;", "}",
                 # A deep recursion needs a deep stack, which costs nothing until it is used.
-                "static void *job(void *j) { ((Job *)j)->result = compute(((Job *)j)->in, ((Job *)j)->out); return NULL; }",
+                "static void *job(void *j) { ((Job *)j)->result = setjmp(escape) ? E_MEMORY : compute(((Job *)j)->in, ((Job *)j)->out); return NULL; }",
                 "int naiv_run(Cell *in, Cell *out) {", "  error = OK; depth = 0; fallbacks = 0;", "  Job j = {in, out, 0}; pthread_t t; pthread_attr_t a;",
                 "  pthread_attr_init(&a); pthread_attr_setstacksize(&a, (size_t)1 << 32);", "  if (pthread_create(&t, &a, job, &j)) return E_MEMORY;",
                 "  pthread_join(t, NULL); return j.result;", "}", "void naiv_free(void) { release_all(); }", "i64 naiv_fallbacks(void) { return fallbacks; }"]
         return "\n".join(flat(out)) + "\n"
 
 
-def moves(lo, hi):
-    """Does the length of this range grow with the data?"""
-    return constant(combine(poly(hi), poly(lo), -1)) is None
-
-
 def written_depth(unit):
     """How many loops around one another the program has as it is written."""
     def depth(e):
         if e[0] == "reduce":
-            loops = sum(moves(lo, hi) for _, lo, hi in e[2])
+            loops = sum(moves(lo, hi) and v not in unit.linear for v, lo, hi in e[2])
             return loops + max(map(depth, (*e[3], e[4])), default=0)
         return max(map(depth, children(e)), default=0)
     most = 0
