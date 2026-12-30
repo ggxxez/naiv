@@ -2,6 +2,10 @@
 
 **Write the obvious program. naiv runs a faster algorithm.**
 
+> **Known wrong answers, being fixed.** A review by independent testers found programs for which this version gives a wrong answer without saying so, among them `break`
+> before counting, `continue` inside `elif`, `x or y` used as a value, `5 if a[i] == b[j] else 9` inside a sum, and `enumerate(a, start=1)`. The random tests described
+> below never wrote such programs. Until this note is gone, do not rely on a result that `naiv check` has not compared.
+
 ```python
 from naiv import fast
 
