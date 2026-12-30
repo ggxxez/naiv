@@ -189,7 +189,8 @@ class Program:
             self.library = build(self.source)
         values = dict(zip((n for n, _ in self.unit.params), values)) | self.unit.given
         constants = {n: k[1] if k[0] == "constant" else values[k[1]] for n, k in self.unit.params if isinstance(k, tuple)}
-        words = sorted({x for n, k in self.unit.params if isinstance(k, Array) and k.type == TEXT for x in (values[n] if isinstance(values[n], str) else flatten(values[n]))} | {*constants.values()})
+        texts = [values[n] for n, k in self.unit.params if isinstance(k, Array) and k.type == TEXT]
+        words = sorted({x for v in texts for x in (v if isinstance(v, str) else flatten(v))} | {*constants.values()})
         rank = {w: i for i, w in enumerate(words)}
         cells, kept = (Cell * max(1, len(self.unit.params)))(), []
         for cell, (name, kind) in zip(cells, self.unit.params):
