@@ -14,13 +14,14 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent / "examples"), str(HERE.parent / "src")]
 
 import classics  # noqa: E402
+import orders  # noqa: E402
 from data import INPUTS  # noqa: E402
 
 from naiv import fast  # noqa: E402
 from naiv.reference import python  # noqa: E402
 
 #           power of n, items for Python, items for C
-PROGRAMS = {"inversions": (2, 3000, 200_000), "longest_rise": (2, 3000, 100_000), "cheapest_trip": (2, 2000, 100_000), "rising_triples": (3, 200, 4000)}
+PROGRAMS = {"charged_twice": (2, 3000, 100_000), "inversions": (2, 3000, 200_000), "longest_rise": (2, 3000, 100_000), "cheapest_trip": (2, 2000, 100_000), "rising_triples": (3, 200, 4000)}
 
 
 def spoken(s):
@@ -47,9 +48,10 @@ def main():
             return float(subprocess.run([f"{d}/slow", name, str(n), str(threads)], capture_output=True, text=True, check=True).stdout.split()[0])
         print(f"{'':16}{'items':>12}{'Python':>16}{'C, 1 thread':>16}{'C, 4 threads':>16}{'naiv':>10}{'C / naiv':>12}")
         for name, (power, few, some) in PROGRAMS.items():
-            plain = timed(python(fast(getattr(classics, name))), INPUTS[name](few))
-            one, four = c(name, some), c(name, some, 4) if name in ("inversions", "rising_triples") else None
-            f = fast(getattr(classics, name))
+            program = getattr(orders if name == "charged_twice" else classics, name)
+            plain = timed(python(fast(program)), INPUTS[name](few))
+            one, four = c(name, some), c(name, some, 4) if name not in ("longest_rise", "cheapest_trip") else None
+            f = fast(program)
             f(*INPUTS[name](10))
             for n in (100_000, 1_000_000, 10_000_000):
                 if power == 3 and n > 1_000_000:

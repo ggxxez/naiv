@@ -1,0 +1,132 @@
+# naiv
+
+**Write the obvious program. naiv runs a faster algorithm.**
+
+```python
+from naiv import fast
+
+@fast
+def charged_twice(customer: list[int], amount: list[int], minute: list[int]) -> int:
+    """How many pairs of orders look like the same order placed twice?"""
+    n = len(customer)
+    return sum(1 for i in range(n) for j in range(i)
+               if customer[i] == customer[j] and amount[i] == amount[j] and abs(minute[i] - minute[j]) <= 5)
+```
+
+This compares every order with every other one. For a million orders that is half a trillion comparisons: @PY@ in Python, @C@ in C.
+With `@fast` it takes **@NAIV@ seconds**, and the answer is the same.
+
+A compiler normally makes your algorithm run faster. naiv replaces it. Here it found that orders can be grouped by customer and amount and
+counted in order of time, and it wrote that program instead. You keep the four lines that anyone can check.
+
+## Why now
+
+More and more code is written by AI, and the work that is left for people is to check it. An AI can write the clever version of this function,
+but then somebody has to read it. With naiv the AI writes what the question says, a person can see that it is right, and the clever part is
+done by rules that are tested against Python itself.
+
+Because the obvious program is so short, naiv can also ask you about it:
+
+```
+$ naiv ask examples/orders.py charged_twice
+
+    customer = [3, 5, 5], amount = [5, 5, 5], minute = [5, 4, 4]
+        the answer is 1. Right?
+    customer = [1, 2, 3, 1], amount = [6, 5, 5, 6], minute = [1, 1, 2, 6]
+        the answer is 1. Right?
+    If so, 8 of 8 programs that differ in one small thing are ruled out.
+```
+
+The second question is the one a reader would miss: do exactly five minutes count? It is found by changing the program in small ways (`<` to `<=`, `i` to
+`i + 1`) and looking for the smallest input on which the change shows.
+
+## How much faster?
+
+It depends on the size of the data, because the algorithm changes. The same loops, on a 4-core cloud machine:
+
+@TABLE@
+
+`~` marks times scaled up from a smaller run. The C is `gcc -O3` with AVX-512 and 32-bit numbers, which is about as fast as these loops get.
+Reproduce with `python bench/bench.py`.
+
+**This compares algorithms, not programming skill.** Somebody who knows the right algorithm and writes it in C++ beats naiv, by about @CPPRATIO@ times in the
+study below. What naiv gives you is most of that speed without anyone having to write or read it.
+
+## Is it right?
+
+Whenever Python gives an answer, naiv gives the same one. That is tested, not proved:
+
+- `tests/fuzz.py` writes random programs and compares naiv with Python on random data. The last long run tried **@FUZZ@ programs** on up to 12 inputs each and
+  found no wrong answer. Earlier runs found several real bugs, which is what it is for.
+- `naiv check yours.py` does the same with your own functions.
+- If something goes wrong on the fast path, the original loop runs instead.
+
+Two exceptions. A whole number beyond 64 bits is an error, not a wrong number. A sum of floats is added in another order, so its last digits can differ.
+
+## Can an AI write it?
+
+I gave three models 24 new problems, twice: once as obvious programs for naiv, with nothing but its [one-page guide](src/naiv/guide.md), and once as fast C++. One
+attempt each, no tools, no testing. Then every answer ran on 252 small inputs and on a million items.
+
+@STUDY@
+
+So the models did not need naiv to be correct: all their C++ was right, and it was faster. The difference is what a person has to read, @READ@.
+The five refused programs used ordinary Python that naiv did not know yet. It does now, so all 72 pass in the current version.
+Problems, answers and grades are in [study](study).
+
+## What it recognises
+
+naiv looks at `sum`, `min`, `max`, `any`, `all`, loops that count or collect, and functions that call themselves. It moves everything about the inner item to one side,
+and what is left decides the algorithm:
+
+| In your program | What runs |
+|---|---|
+| `a[i] == a[j]`, `(a[i] + a[j]) % m == r` | groups, looked up directly |
+| `a[j] < a[i]`, `abs(a[i] - a[j]) <= d` | sorting and running totals |
+| two such conditions, or one and `j < i` | a sweep with a tree, or a wavelet matrix |
+| `best(j) + (x[i] - x[j]) ** 2` | lines in a Li Chao tree |
+| `sum(a[i:j])` inside another loop | differences of running sums |
+| `a[j] * b[i - j]` | convolution by number-theoretic transform |
+| three loops tied to the middle one | two independent questions for each middle item |
+| `c[i + j] += ...` | the loop over `j` disappears |
+
+`naiv check` shows what happened, and why a loop stayed a loop:
+
+```
+$ naiv check examples/classics.py
+
+best_streak: n^3 -> n
+    running minimums along the list
+    loop over j outermost
+rising_triples: n^3 -> n log n
+    ...
+17 of 17 functions compiled; 985 answers compared with Python, 0 different
+```
+
+With `--json` an AI agent gets the same as data. `naiv c file.py function` prints the C that runs.
+
+## Use it
+
+```sh
+pip install git+https://github.com/ggxxez/naiv     # needs clang or gcc; Linux and macOS
+
+naiv guide                                        # the one page to give to a person or an AI
+naiv check yours.py                               # compare with Python and see how the cost grows
+naiv ask yours.py                                 # answer a few questions about what you meant
+```
+
+## Limits
+
+- It reads the pure part of Python: numbers, texts, lists, comprehensions, collecting loops and functions. No dictionaries, classes, `while` or changing a list in place.
+- Not everything gets faster. Closest pair in the plane, the knapsack problem and edit distance stay as they are written, and naiv says so.
+- The first call compiles, which takes about @COMPILE@ second. For a few hundred items plain Python is just as good.
+- It is new, and it has bugs that the random programs have not hit. Use `naiv check` on what matters.
+
+## Earlier work
+
+[Jikka](https://github.com/kmyk/Jikka) (2021) had this idea first: it turns restricted Python into C++ with a better complexity, for programming contests. Judging by its source, it
+covers running sums, segment trees, convex hulls and matrix powers. naiv adds conditions on values, grouping, several loops at once, convolution, ordinary `for`
+loops, calls from Python, and the comparison with Python. The theory behind the rewriting is known as functional aggregate queries (Abo Khamis, Ngo and Rudra) and
+simplifying reductions (Gautam and Rajopadhye). The idea of asking people about small changes comes from mutation testing.
+
+Built with Claude. MIT licence.

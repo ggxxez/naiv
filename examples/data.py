@@ -15,7 +15,14 @@ def road(n, seed=2):
     return out
 
 
+def orders(n, seed=7):
+    """n orders: which customer, how much, and in which minute."""
+    r = random.Random(seed)
+    return [r.randrange(n // 10 + 1) for _ in range(n)], [r.randrange(20) for _ in range(n)], [i // 100 for i in range(n)]
+
+
 INPUTS = {
+    "charged_twice": lambda n: orders(n),
     "inversions": lambda n: (numbers(n),),
     "longest_rise": lambda n: (numbers(n),),
     "cheapest_trip": lambda n: (road(n), 1_000_000),
