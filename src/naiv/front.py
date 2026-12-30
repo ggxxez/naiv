@@ -6,11 +6,13 @@ known when a function is called, so the front end is told them and picks whole-n
 from __future__ import annotations
 
 import ast
+import builtins
+import itertools
 import math
 from dataclasses import dataclass, field
 
-from .core import FALSE, ONE, TRUE, ZERO, NaivError, conjuncts, free, neat, size, substitute, tables, tidy, walk
-from .loops import Loops
+from .core import FALSE, ONE, TRUE, ZERO, NaivError, conjuncts, free, neat, rebuild, size, substitute, tables, tidy, walk
+from .loops import INSTEAD, Loops
 
 INT, FLOAT, BOOL, TEXT = "int", "float", "bool", "text"  # text: one character or one word, compared by rank
 
@@ -31,6 +33,8 @@ class Array:
     line: int = 0
     loops: int | None = None  # how many loops deep the program fills it, if not one for each element
     letters: bool = False  # one text, seen as the list of its characters
+    frozen: bool = False  # may be another list of the program under a second name, so it must not be changed
+    more: tuple = ()  # function: variables of the loops around the call that it reads, passed on as further arguments
 
 
 @dataclass
@@ -57,13 +61,16 @@ class Front(Loops):
         self.count = self.clock = 0
         self.active = []  # functions being expanded
         self.recursive = {}  # id of a FunctionDef -> [(what it reads from around it, table)]
-        self.scope_before_loop = {}  # list name -> the array it was before the loop that is changing it
+        self.before_loop = {}  # key of a name that a loop is changing -> the array it was before
+        self.foreign = frozenset()  # the arrays that were there when the function being expanded was called
+        self.overwritten = set()
+        self.copies = 0
         self.naturals = {inner_name(n) for n in naturals}  # loop variables that start at 0 or above, and arguments that are not negative this time
         self.texts = {}  # string constant -> name of the scalar that holds its rank
         self.words = {}  # text parameter -> name of the scalar that holds the rank of the whole text
         self.odd = odd  # the data holds an infinity (1) or a nan (2), so nothing may be rearranged
-        # A scope maps names to ("array", name), ("row", name, indices), ("range", call, scope), ("function", tree, level),
-        # ("busy", name) while a loop changes it, ("gone", name) when it has no value that naiv knows, or (expression, type).
+        # A scope maps names to ("array", name), ("row", name, indices), ("range", arguments), ("function", tree, level),
+        # ("busy", key) while a loop changes it, ("gone", name) when it has no value that naiv knows, or (expression, type).
         # "#levels" are the scopes of the functions around this place, "#local" the names those functions assign, "#outside" the module.
         self.scope = {"#outside": outside or Nothing(), "#local": frozenset()}
         self.scope["#levels"] = (self.scope,)
@@ -128,9 +135,9 @@ class Front(Loops):
     def only_name(self, name, scope, node):
         """A list may change only if it is the program's own and has no second name."""
         array = scope[name][1]
-        if self.unit.arrays[array].kind == "input":
+        if self.unit.arrays[array].kind == "input" or array in self.foreign:
             self.fail(node, f"{name} was given to the function and may not be changed", f"work on a copy: {name}2 = list({name})")
-        if sum(1 for n, x in scope.items() if n[0] != "#" and x[0] in ("array", "row") and x[1] == array) > 1:
+        if self.unit.arrays[array].frozen or sum(1 for n, x in scope.items() if n[0] != "#" and x[0] in ("array", "row") and x[1] == array) > 1:
             self.fail(node, f"{name} is changed while it has a second name", f"make a copy: list({name})")
 
     @staticmethod
@@ -151,6 +158,29 @@ class Front(Loops):
         if t == FLOAT:
             return ("fne", e, ("float", 0.0))
         self.fail(node, "text used as a condition")
+
+    def holds(self, n, scope):
+        """An expression used as a condition. A list or a text holds if there is something in it."""
+        if isinstance(n, ast.BoolOp):
+            parts = [self.holds(v, scope) for v in n.values]
+            out = parts.pop()
+            while parts:
+                out = ("and" if isinstance(n.op, ast.And) else "or", parts.pop(), out)
+            return out
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Not):
+            return ("not", self.holds(n.operand, scope))
+        if isinstance(n, ast.Name) and (self.is_list(n, scope) or scope.get(n.id, ("",))[0] in ("array", "row")):
+            name, at = self.array(n, scope)
+            return ("ne", self.unit.arrays[name].sizes[len(at)], ZERO)
+        return self.truth(self.expr(n, scope), n)
+
+    def settled(self, node, *found):
+        """Something that is computed once, on its own, cannot read a table that a loop is still filling."""
+        for e in found:
+            for x in walk(e):
+                if x[0] == "busy_get":
+                    self.fail(node, f"{x[1][0].partition('@')[0]} is read while the loop is still filling it",
+                              "write the value as one expression, without a list, a sort or a function that calls itself around that entry")
 
     # --- expressions --------------------------------------------------------------------------------------------------
 
@@ -206,10 +236,13 @@ class Front(Loops):
         """What a name means that the function does not define. A name it assigns somewhere is never looked up outside."""
         if n.id in scope["#local"]:
             self.fail(n, f"{n.id} may not have a value here", "give it one before the loop or the if, on every path")
-        return scope["#outside"].find(n.id)
+        value = scope["#outside"].find(n.id)
+        if isinstance(value, Unread):
+            self.fail(n, f"the value of {n.id} (line {value.line}) is only known when the file runs", "naiv check, ask and c do not run a file: write the value out as numbers, texts and lists")
+        return value
 
     def on_Attribute(self, n, scope):
-        if isinstance(n.value, ast.Name) and n.value.id == "math" and n.value.id not in scope and n.attr in ("inf", "pi", "e", "tau"):
+        if isinstance(n.value, ast.Name) and n.value.id == "math" and self.means("math", scope) and n.attr in ("inf", "pi", "e", "tau"):
             return ("float", getattr(math, n.attr)), FLOAT
         self.fail(n, f"{ast.unparse(n)}")
 
@@ -240,7 +273,7 @@ class Front(Loops):
 
     def on_UnaryOp(self, n, scope):
         if isinstance(n.op, ast.Not):
-            return ("not", self.truth(self.expr(n.operand, scope), n)), BOOL
+            return ("not", self.holds(n.operand, scope)), BOOL
         e, t = self.number(self.expr(n.operand, scope), n)
         if isinstance(n.op, ast.UAdd):
             return e, t
@@ -265,7 +298,18 @@ class Front(Loops):
     def on_Compare(self, n, scope):
         out, left = None, n.left
         for op, right in zip(n.ops, n.comparators):
-            if isinstance(op, (ast.In, ast.NotIn)):
+            if isinstance(op, (ast.In, ast.NotIn)) and self.few(right, scope) is not None:
+                x, one = self.expr(left, scope), FALSE
+                if isinstance(self.few(right, scope), str) and not self.letter(x[0]):
+                    self.fail(n, "looking for a word inside a text", "only single characters can be looked for in a text")
+                for y in reversed([ast.copy_location(ast.Constant(c), n) for c in self.few(right, scope)] if isinstance(self.few(right, scope), str) else self.few(right, scope)):
+                    item = self.expr(y, scope)
+                    if FLOAT in (x[1], item[1]) and self.odd == 2:
+                        self.fail(n, "a search in data that holds a nan", "test x != x to find a nan")
+                    test = self.compare("eq", False, x, item, n)
+                    one = test if one == FALSE else ("or", test, one)
+                one = one if isinstance(op, ast.In) else ("not", one)
+            elif isinstance(op, (ast.In, ast.NotIn)):
                 x = self.expr(left, scope)
                 v, low, high, item, conditions, more, _, _ = self.source(right, scope)
                 if more is not None or item[0] == "row":
@@ -309,8 +353,16 @@ class Front(Loops):
             return self.unit.arrays[e[1]].letters
         return e[0] == "var" and any(v == e[1] and len(t) == 1 for t, v in self.texts.items())
 
+    def few(self, n, scope):
+        """The items of a list, tuple or set written out in the program, or a text constant to look for a character in. Otherwise None."""
+        if isinstance(n, (ast.List, ast.Tuple, ast.Set)):
+            return None if any(isinstance(x, ast.Starred) for x in n.elts) else n.elts
+        if isinstance(n, ast.Name) and n.id not in scope and n.id not in scope["#local"] and isinstance(scope["#outside"].find(n.id), str):
+            return scope["#outside"].find(n.id)
+        return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None
+
     def on_IfExp(self, n, scope):
-        return self.choose(self.truth(self.expr(n.test, scope), n), self.expr(n.body, scope), self.expr(n.orelse, scope), n)
+        return self.choose(self.holds(n.test, scope), self.expr(n.body, scope), self.expr(n.orelse, scope), n)
 
     def choose(self, test, yes, no, node):
         if yes[1] == no[1]:
@@ -333,7 +385,8 @@ class Front(Loops):
             e, t = self.expr(index[0], scope)
             if t != INT:
                 self.fail(n, "an index that is not a whole number")
-            return ("busy_get", (base.id, self.clock), e), self.busy_type(base.id)
+            key = scope[base.id][1]
+            return ("busy_get", (key, self.clock), e), self.busy_type(key)
         name, row = self.array(base, scope)
         a = self.unit.arrays[name]
         at = [*row]
@@ -361,7 +414,7 @@ class Front(Loops):
             elif not self.scalar(found) and found[0] in ("busy", "gone"):
                 self.on_Name(n, scope)
             self.fail(n, f"{n.id} is not a list")
-        if isinstance(n, (ast.ListComp, ast.List)) or isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("sorted", "list"):
+        if isinstance(n, (ast.ListComp, ast.List)) or isinstance(n, ast.Call) and self.called(n, scope) in ("sorted", "list"):
             return self.define(n, scope, self.fresh("list")), ()
         if isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Slice):
             return self.define(n, scope, self.fresh("list")), ()
@@ -375,14 +428,18 @@ class Front(Loops):
 
     def given(self, name, value):
         """A list from outside the function: one more argument that nobody has to pass."""
+        for inner, known in self.unit.given.items():
+            if known is value:
+                return inner
         inner = inner_name(name) + "_given"
-        if inner not in self.unit.arrays:
-            from .engine import kind_of
-            self.unit.arrays[inner] = kind = kind_of(name, value)
-            kind.name = inner
-            kind.sizes = [("var", f"{inner}_n{d}") if s[0] == "var" else s for d, s in enumerate(kind.sizes)]
-            self.unit.params.append((inner, kind))
-            self.unit.given[inner] = value
+        while inner in self.unit.arrays:  # another list of the same name, seen by another function
+            inner = inner_name(self.fresh(name)) + "_given"
+        from .engine import kind_of
+        self.unit.arrays[inner] = kind = kind_of(name, value)
+        kind.name = inner
+        kind.sizes = [("var", f"{inner}_n{d}") if s[0] == "var" else s for d, s in enumerate(kind.sizes)]
+        self.unit.params.append((inner, kind))
+        self.unit.given[inner] = value
         return inner
 
     # --- lists --------------------------------------------------------------------------------------------------------
@@ -391,17 +448,17 @@ class Front(Loops):
         """Add a list defined by an expression to the program and return its name."""
         if isinstance(n, ast.Name):
             return self.array(n, scope)[0]
-        if isinstance(n, ast.Call) and n.func.id == "list" and len(n.args) == 1 and not n.keywords:
+        if isinstance(n, ast.Call) and self.called(n, scope) == "list" and len(n.args) == 1 and not n.keywords:
             n = n.args[0]
             if isinstance(n, ast.Call) or isinstance(n, ast.GeneratorExp):
                 item = ast.copy_location(ast.Name("item", ast.Load()), n)
                 n = ast.copy_location(ast.ListComp(item, [ast.comprehension(ast.Name("item", ast.Store()), n, [], 0)]) if isinstance(n, ast.Call) else ast.ListComp(n.elt, n.generators), n)
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "sorted":
+        if isinstance(n, ast.Call) and self.called(n, scope) == "sorted":
             if len(n.args) != 1 or n.keywords:
                 self.fail(n, "sorted with a key", "sort plain numbers only")
             inner = n.args[0]
-            if isinstance(inner, ast.GeneratorExp) or isinstance(inner, ast.Call) and self.called(inner) not in ("sorted", "list"):
-                inner = ast.copy_location(ast.Call(ast.Name("list", ast.Load()), [inner], []), inner)
+            if isinstance(inner, ast.GeneratorExp) or isinstance(inner, ast.Call) and self.called(inner, scope) not in ("sorted", "list"):
+                inner = own_call("list", inner)
             base = self.define(inner, scope, self.fresh("list"))
             source = self.unit.arrays[base]
             if len(source.sizes) != 1:
@@ -440,7 +497,7 @@ class Front(Loops):
             if isinstance(n.elt, ast.ListComp):
                 h = n.elt.generators[0]
                 inner, more, conditions = self.bind(h, inner)
-                if conditions or len(more) != 1 or len(n.elt.generators) != 1 or v in free(more[0][2]):
+                if conditions or len(more) != 1 or len(n.elt.generators) != 1 or v in free(more[0][1]) | free(more[0][2]):
                     self.fail(n, "a list whose rows differ in length")
                 w, low2, high2 = more[0]
                 body, t = self.expr(n.elt.elt, inner)
@@ -465,8 +522,10 @@ class Front(Loops):
             made = Array(name, old.type, old.sizes[len(at):], "list", tuple(ns), ("get", old.name, *at, *(("var", v) for v in ns)), (ZERO,) * len(ns), shown, n.lineno)
         else:
             self.fail(n, "a list was expected here")
-        if any(free(e) - set(made.vars) - self.scalars() for e in (*made.sizes, made.body) if isinstance(e, tuple)):
-            self.fail(n, "a list built inside a loop", "define it before the loop, or as a function")
+        parts = [e for e in (*made.sizes, made.body) if isinstance(e, tuple)]
+        if any(free(e) - set(made.vars) - self.scalars() for e in parts):
+            self.fail(n, "a list built inside a loop", INSTEAD)
+        self.settled(n, *parts)
         self.unit.arrays[name] = made
         self.unit.steps.append(made)
         return name
@@ -475,7 +534,8 @@ class Front(Loops):
         """A list of what a loop puts into it, in order."""
         e = ("reduce", "list", tuple(binders), tuple(conditions), value[0], None)
         if free(e) - self.scalars():
-            self.fail(node, "a list built inside a loop", "define it before the loop, or as a function")
+            self.fail(node, "a list built inside a loop", INSTEAD)
+        self.settled(node, e)
         self.unit.arrays[name] = made = Array(name, value[1], [("var", f"{name}_n0")], "collected", (), e, (ZERO,), shown, node.lineno)
         self.unit.steps.append(made)
         return name
@@ -492,7 +552,7 @@ class Front(Loops):
             self.fail(g.target, "async")
         binders, conditions = [], []
         it = g.iter
-        if isinstance(it, ast.Call) and self.called(it) == "combinations":
+        if isinstance(it, ast.Call) and self.called(it, scope) == "combinations":
             size = it.args[1].value if len(it.args) == 2 and isinstance(it.args[1], ast.Constant) else 0
             names = g.target.elts if isinstance(g.target, ast.Tuple) else []
             if not 2 <= size <= 4 or len(names) != size:
@@ -507,24 +567,24 @@ class Front(Loops):
                 self.assign(t, item, scope)
                 last = v
         else:
-            v, low, high, item, extra, pieces, _, _ = self.source(it, scope, self.name_of(g.target, it))
+            v, low, high, item, extra, pieces, _, _ = self.source(it, scope, self.name_of(g.target, it, scope))
             if self.natural(low):
                 self.naturals.add(v)
             binders.append((v, low, high))
             conditions += extra
             self.assign(g.target, item if pieces is None else pieces, scope)
         for test in g.ifs:
-            conditions += conjuncts(self.truth(self.expr(test, scope), test))
+            conditions += conjuncts(self.holds(test, scope))
         self.unit.written |= {(binders[-1][0], c) for c in conditions}
         return scope, binders, conditions
 
-    def name_of(self, target, it):
+    def name_of(self, target, it, scope):
         """What to call the position in a loop: its own name if it is one, else `at_x` for `for x in a`."""
-        if isinstance(target, ast.Tuple) and isinstance(it, ast.Call) and self.called(it) == "enumerate":
+        if isinstance(target, ast.Tuple) and isinstance(it, ast.Call) and self.called(it, scope) == "enumerate":
             target, it = target.elts[0], None
         if not isinstance(target, ast.Name):
             return "at"
-        return target.id if it is None or isinstance(it, ast.Call) and self.called(it) in ("range", "reversed") else f"at_{target.id}"
+        return target.id if it is None or isinstance(it, ast.Call) and self.called(it, scope) in ("range", "reversed") else f"at_{target.id}"
 
     def assign(self, target, item, scope):
         if isinstance(target, ast.Name):
@@ -547,52 +607,42 @@ class Front(Loops):
         else:
             self.fail(target, "this loop variable")
 
-    def called(self, n):
+    def called(self, n, scope):
+        """The name of the function of Python that a call calls. None if the program gives that name another meaning."""
         f = n.func
-        return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("itertools", "math") else None
+        if isinstance(f, ast.Name):
+            return f.id if hasattr(f, "own") or f.id in BUILTINS and self.means(f.id, scope) else None
+        return f.attr if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("itertools", "math") and self.means(f.value.id, scope) else None
+
+    def means(self, name, scope):
+        """Does a name still mean what it means in Python?"""
+        if name in scope or name in scope["#local"]:
+            return False
+        value = scope["#outside"].find(name)
+        return value is None or any(value is getattr(place, name, None) for place in (builtins, math, itertools)) or value is math or value is itertools
 
     def source(self, n, scope, name="i"):
         """What a loop runs over: index variable, low, high, the item, extra conditions, several items for enumerate and zip, and, for an
         item, its position in the loop and how many items there are."""
         if isinstance(n, ast.Name) and scope.get(n.id, ("",))[0] == "range":
-            return self.source(scope[n.id][1], scope[n.id][2], name)
+            return self.counted(scope[n.id][1], self.fresh(name), n)
         v = self.fresh(name)
         i = ("var", v)
         if isinstance(n, ast.Call):
-            f = self.called(n)
+            f = self.called(n, scope)
             if f in ("range", "reversed", "zip", "enumerate") and (n.keywords and f != "enumerate" or any(isinstance(a, ast.Starred) for a in n.args)):
                 self.fail(n, f"{f} with this argument")
             if f == "range":
-                args = [self.number(self.expr(a, scope), a) for a in n.args]
-                if any(t != INT for _, t in args) or not 1 <= len(args) <= 3:
-                    self.fail(n, "a range of this kind")
-                args = [a for a, _ in args]
-                low, high = (ZERO, args[0]) if len(args) == 1 else args[:2]
-                extra, by, down = [], 1, False
-                if len(args) == 3:
-                    step = tidy(args[2])
-                    if step[0] != "int" or not step[1]:
-                        self.fail(n, "a range with a changing step")
-                    by, down = abs(step[1]), step[1] < 0
-                    if down:  # the same numbers, from the other end; the name says that Python goes downwards
-                        first, stop = low, high
-                        v = v if v.endswith("_down") else v + "_down"
-                        i = ("var", v)
-                        low, high = ("add", stop, ONE), ("add", first, ONE)
-                        extra = [("eq", ("mod", ("sub", first, i), ("int", by)), ZERO)] if by > 1 else []
-                    elif by > 1:
-                        extra = [("eq", ("mod", ("sub", i, low), ("int", by)), ZERO)]
-                low, high = tidy(low), tidy(high)
-                at, many = tidy(("sub", ("sub", high, ONE), i) if down else ("sub", i, low)), self.length(low, high)
-                if by > 1:
-                    at, many = ("floordiv", at, ("int", by)), ("floordiv", ("add", many, ("int", by - 1)), ("int", by))
-                return v, low, high, (i, INT), extra, None, at, many
+                return self.counted(self.arguments(n, scope), v, n)
             if f == "reversed" and len(n.args) == 1:
                 v, low, high, item, extra, more, at, many = self.source(n.args[0], scope, name)
                 w = v.removesuffix("_down") if v.endswith("_down") else v + "_down"
                 turn = {v: ("var", w)}
                 if more is not None:
                     self.fail(n, "reversed over this")
+                if extra:  # the steps now count from the last number that is in the range
+                    last = ("mul", ("sub", many, ONE), next(c[1][2] for c in extra))
+                    low, high = (tidy(("sub", ("sub", high, ONE), last)), high) if v.endswith("_down") else (low, tidy(("add", ("add", low, last), ONE)))
                 item = ("row", item[1], tuple(substitute(x, turn) for x in item[2])) if item[0] == "row" else (substitute(item[0], turn), item[1])
                 return w, low, high, item, [substitute(x, turn) for x in extra], None, tidy(("sub", ("sub", many, ONE), substitute(at, turn))), many
             if f == "enumerate" and 1 <= len(n.args) + len(n.keywords) <= 2 and n.args and all(k.arg == "start" for k in n.keywords):
@@ -635,6 +685,36 @@ class Front(Loops):
         many = self.unit.arrays[name].sizes[len(at)]
         return v, ZERO, many, self.item(name, (*at, i)), [], None, i, many
 
+    def arguments(self, n, scope):
+        """The numbers given to a range."""
+        args = [self.number(self.expr(a, scope), a) for a in n.args]
+        if any(t != INT for _, t in args) or not 1 <= len(args) <= 3 or n.keywords:
+            self.fail(n, "a range of this kind")
+        return tuple(a for a, _ in args)
+
+    def counted(self, args, v, n):
+        """What `source` says about a range."""
+        low, high = (ZERO, args[0]) if len(args) == 1 else args[:2]
+        extra, by, down, i = [], 1, False, ("var", v)
+        if len(args) == 3:
+            step = tidy(args[2])
+            if step[0] != "int" or not step[1]:
+                self.fail(n, "a range with a changing step")
+            by, down = abs(step[1]), step[1] < 0
+            if down:  # the same numbers, from the other end; the name says that Python goes downwards
+                first, stop = low, high
+                v = v if v.endswith("_down") else v + "_down"
+                i = ("var", v)
+                low, high = ("add", stop, ONE), ("add", first, ONE)
+                extra = [("eq", ("mod", ("sub", first, i), ("int", by)), ZERO)] if by > 1 else []
+            elif by > 1:
+                extra = [("eq", ("mod", ("sub", i, low), ("int", by)), ZERO)]
+        low, high = tidy(low), tidy(high)
+        at, many = tidy(("sub", ("sub", high, ONE), i) if down else ("sub", i, low)), self.length(low, high)
+        if by > 1:
+            at, many = ("floordiv", at, ("int", by)), ("floordiv", ("add", many, ("int", by - 1)), ("int", by))
+        return v, low, high, (i, INT), extra, None, at, many
+
     def moved(self, item, turn):
         """An item, or several, with other index variables."""
         if isinstance(item, list):
@@ -675,6 +755,16 @@ class Front(Loops):
 
     def reduction(self, kind, n, scope, default=None):
         """sum/min/max/any/all over a generator, a list or a slice."""
+        few = self.few(n, scope)
+        if few and not isinstance(few, str) and kind in ("any", "all"):
+            return self.holds(ast.copy_location(ast.BoolOp(ast.Or() if kind == "any" else ast.And(), few), n), scope), BOOL
+        if few and not isinstance(few, str) and default is None and not (isinstance(n, ast.Set) and kind == "sum"):
+            if kind == "sum":  # a list written out in the program
+                out = self.number(self.expr(few[0], scope), few[0])
+                for x in few[1:]:
+                    out = self.arithmetic("add", out, self.number(self.expr(x, scope), x), n)
+                return out
+            return self.extreme(kind, few, scope, n)
         if isinstance(n, (ast.GeneratorExp, ast.ListComp)) or isinstance(n, ast.SetComp) and kind in ("min", "max", "any", "all"):
             inner, binders, conditions = dict(scope), [], []
             for g in n.generators:
@@ -694,9 +784,12 @@ class Front(Loops):
             return ("reduce", "any", tuple(binders), tuple(conditions), test, None), BOOL
         if kind == "sum" and body[1] == BOOL:
             return ("reduce", "sum", tuple(binders), (*conditions, *conjuncts(body[0])), ONE, None), INT
-        e, t = self.number(body, n) if body[1] != TEXT else body
-        if t == TEXT:
+        if body[1] == TEXT:
             self.fail(n, f"{kind} of text")
+        e, t = self.number(body, n)
+        if body[1] == BOOL and (default is None or default[1] == BOOL):  # the largest of some truth values is a truth value
+            default = None if default is None else self.number(default, n)[0]
+            return ("ne", ("reduce", kind, tuple(binders), tuple(conditions), e, default), ZERO), BOOL
         if default is not None:
             d, s = self.number(default, n)
             if s != t:
@@ -706,8 +799,16 @@ class Front(Loops):
             default = d
         return ("reduce", kind, tuple(binders), tuple(conditions), e, default), t
 
+    def extreme(self, kind, items, scope, node):
+        """min or max of a few values."""
+        values = [self.expr(x, scope) for x in items]
+        out = self.number(values[0], node)
+        for v in values[1:]:
+            x, y, t = self.pair(out, v, node, exact=True)
+            out = (("f" if t == FLOAT else "") + kind + "2", x, y), t
+        return (("ne", out[0], ZERO), BOOL) if all(t == BOOL for _, t in values) else out
+
     def on_Call(self, n, scope):
-        name = self.called(n)
         if isinstance(n.func, ast.Attribute) and n.func.attr == "count" and len(n.args) == 1:
             v, low, high, item, extra, more, _, _ = self.source(n.func.value, scope)
             x = self.expr(n.args[0], scope)
@@ -715,13 +816,14 @@ class Front(Loops):
                 self.fail(n, "counting rows")
             self.searched(item, x, n)
             return ("reduce", "sum", ((v, low, high),), (*extra, self.compare("eq", False, item, x, n)), ONE, None), INT
-        if name is None:
-            self.fail(n, "this call", "only plain functions can be called")
-        user = self.function_named(name, scope) if isinstance(n.func, ast.Name) else None
+        user = self.function_named(n.func.id, scope) if isinstance(n.func, ast.Name) else None
         if user:
-            return self.apply(n, name, *user, scope)
-        if name in scope or name in scope["#local"]:
-            self.fail(n, f"{name} is not a function here")
+            return self.apply(n, n.func.id, *user, scope)
+        name = self.called(n, scope)
+        if name is None and isinstance(n.func, ast.Name) and self.means(n.func.id, scope):
+            self.fail(n, f"unknown function {n.func.id}", "naiv knows " + ", ".join(sorted(BUILTINS)))
+        if name is None:
+            self.fail(n, f"{ast.unparse(n.func)} is not a function that naiv can read", "only functions written in Python with def can be called, and the ones built into Python that naiv knows")
         if name == "float" and len(n.args) == 1 and isinstance(n.args[0], ast.Constant) and n.args[0].value in ("inf", "-inf", "+inf", "infinity", "-infinity"):
             return ("float", float(n.args[0].value)), FLOAT
         if name not in BUILTINS:
@@ -731,14 +833,12 @@ class Front(Loops):
             return self.reduction(name, n.args[0], scope, self.expr(extra["default"], scope) if extra else None)
         if extra:
             self.fail(n, f"{name} with {next(iter(extra))}=")
+        if name in ("list", "sorted", "set", "range", "zip", "enumerate", "reversed", "combinations"):
+            self.fail(n, f"{ast.unparse(n)} used as a number", "loop over it, or reduce it with sum, min or max")
         if name in ("min", "max") and len(n.args) >= 2:
-            out = self.expr(n.args[0], scope)
-            for a in n.args[1:]:
-                x, y, t = self.pair(out, self.expr(a, scope), n, exact=True)
-                out = (("f" if t == FLOAT else "") + name + "2", x, y), t
-            return out
+            return self.extreme(name, n.args, scope, n)
         if name == "len" and len(n.args) == 1:
-            if isinstance(n.args[0], ast.Call) and self.called(n.args[0]) == "set" and len(n.args[0].args) == 1:
+            if isinstance(n.args[0], ast.Call) and self.called(n.args[0], scope) == "set" and len(n.args[0].args) == 1:
                 return self.distinct(n.args[0].args[0], scope), INT
             if isinstance(n.args[0], ast.Name) and scope.get(n.args[0].id, ("",))[0] == "range":
                 return self.source(n.args[0], scope)[7], INT
@@ -800,22 +900,29 @@ class Front(Loops):
         names = [a.arg for a in f.args.args]
         if n.keywords or len(n.args) != len(names) or f.args.vararg or f.args.kwarg or f.args.kwonlyargs or f.args.defaults or f.args.posonlyargs:
             self.fail(n, f"{name} called with other arguments than it is defined with")
-        if self.calls_itself(f, home):
-            table = self.tabulate(name, f, home)
-            args = [self.number(self.expr(a, scope), a) for a in n.args]
-            if any(t != INT for _, t in args):
-                self.fail(n, f"{name} calls itself, so its arguments must be whole numbers")
-            return ("call", table.name, *(tidy(e) for e, _ in args)), table.type
         if len(self.active) > 40:
             self.fail(n, "functions nested too deeply")
-        inner = self.enter(f, home)
-        for a, p in zip(n.args, names):
-            inner[p] = self.argument(a, scope)
+        foreign = self.foreign
         self.active.append(name)
         try:
-            return self.value(f.body, inner, f)
+            if self.calls_itself(f, home):
+                args = [self.number(self.expr(a, scope), a) for a in n.args]
+                if any(t != INT for _, t in args):
+                    self.fail(n, f"{name} calls itself, so its arguments must be whole numbers")
+                self.foreign = frozenset(self.unit.arrays)
+                table = self.tabulate(name, f, home)
+                return ("call", table.name, *(tidy(e) for e, _ in args), *(("var", v) for v in table.more)), table.type
+            inner = self.enter(f, home)
+            for a, p in zip(n.args, names):
+                inner[p] = self.argument(a, scope)
+            self.foreign = frozenset(self.unit.arrays)  # changing one of these would change it for the caller too
+            out = self.value(f.body, inner, f)
+            if not self.scalar(out):
+                self.fail(n, f"{name} returns a list or several values", "a function that another one calls must return one number, text or truth value")
+            return out
         finally:
             self.active.pop()
+            self.foreign = foreign
 
     @staticmethod
     def enter(f, home):
@@ -839,7 +946,7 @@ class Front(Loops):
         inner = self.enter(f, home)
         inner |= {s.name: ("function", s, len(inner["#levels"]) - 1) for s in ast.walk(f) if isinstance(s, ast.FunctionDef) and s is not f}
         for x in ast.walk(f):
-            if isinstance(x, ast.Call) and isinstance(x.func, ast.Name) and x.func.id not in BUILTINS | {a.arg for a in f.args.args}:
+            if isinstance(x, ast.Call) and isinstance(x.func, ast.Name) and x.func.id not in {a.arg for a in f.args.args}:
                 g = self.function_named(x.func.id, inner)
                 if g is None:
                     continue
@@ -859,43 +966,111 @@ class Front(Loops):
                 found = out[x.id] = home[x.id]
                 if found[0] == "function" and found[1] is not f and found[1] not in seen:
                     out |= {(x.id, n): v for n, v in self.reads(found[1], home["#levels"][found[2]], (*seen, f)).items()}
-        return {n: (x[:2] if x[0] == "range" else x) for n, x in out.items()}
+        return out
+
+    def mark(self):
+        """Where the program stands, to go back to when a first attempt does not work out."""
+        return len(self.unit.steps), {f: list(found) for f, found in self.recursive.items()}
+
+    def back_to(self, mark):
+        del self.unit.steps[mark[0]:]
+        self.recursive = {f: list(found) for f, found in mark[1].items()}
 
     def tabulate(self, name, f, home):
         """A function that calls itself becomes a table with one entry for each argument."""
         around = self.reads(f, home)
-        for before, table in self.recursive.setdefault(id(f), []):
+        for before, table in self.recursive.get(id(f), []):
             if before == around:
                 return table
         variables = tuple(self.fresh(a.arg) for a in f.args.args)
-        table = Array(self.fresh(name), INT, [], "function", variables, shown=name, line=f.lineno)
+        table = Array(self.fresh(name), BOOL, [], "function", variables, shown=name, line=f.lineno)
         self.unit.arrays[table.name] = table
-        self.recursive[id(f)].append((around, table))
-        for attempt in (INT, FLOAT):
-            table.type = attempt
-            steps = len(self.unit.steps)
-            inner = self.enter(f, home) | {a.arg: (("var", v), INT) for a, v in zip(f.args.args, variables)}
+        # What it returns may depend on what it returns: a truth value if that fits, else a whole number, else a float.
+        for _ in range(4):
+            mark = self.mark()
+            self.recursive.setdefault(id(f), []).append((around, table))
+            inner = self.enter(f, home)
+            inner |= {a.arg: (("var", v), INT) for a, v in zip(f.args.args, variables)}
             inner["#levels"] = (*home["#levels"], inner)
-            body, t = self.value(f.body, inner, f)
-            if t == attempt or t == BOOL and attempt == INT:
+            try:
+                out = self.value(f.body, inner, f)
+                if not self.scalar(out):
+                    self.fail(f, f"{name} calls itself and returns a list or several values", "it must return one number, text or truth value")
+            except NaivError:
+                self.back_to(mark)
+                raise
+            body, t = out
+            if t == table.type:
                 break
-            del self.unit.steps[steps:]
+            self.back_to(mark)
+            table.type = t
         else:
             self.fail(f, f"{name} gives different types")
-        if t == BOOL:
-            body = ("if", body, ONE, ZERO)
+        self.settled(f, body)
+        around_call = sorted(free(body) - set(variables) - self.scalars())
+        if around_call:  # loop variables where it is called: further arguments that never change
+            turn = {v: self.fresh(v) for v in around_call}
+            self.naturals |= {turn[v] for v in around_call if v in self.naturals}
+
+            def pass_on(e):
+                e = rebuild(e, pass_on)
+                return (*e, *(("var", v) for v in turn.values())) if e[:2] == ("call", table.name) else e
+            body = pass_on(substitute(body, {v: ("var", w) for v, w in turn.items()}))
+            table.vars, table.more = (*variables, *turn.values()), tuple(around_call)
         table.body = body
         self.unit.steps.append(table)
         return table
 
     def value(self, statements, scope, f):
+        """What a function returns: (expression, type), ("array", name) or ("tuple", values)."""
         out = self.body(statements, scope, f)
-        if out is None:
+        if out is None or out[0] != TRUE:
             self.fail(f, f"{f.name} can end without returning a value")
-        return out
+        return out[1]
+
+    def either(self, test, a, b, node):
+        """One of two values that a function may return."""
+        if self.scalar(a) and self.scalar(b):
+            if (a[1] == TEXT) != (b[1] == TEXT):
+                self.fail(node, "a text returned in one place and a number in another")
+            e, t = self.choose(test, a, b, node)
+            return self.sized(e, node), t
+        if a[0] == b[0] == "tuple" and len(a[1]) == len(b[1]):
+            return "tuple", tuple(self.either(test, x, y, node) for x, y in zip(a[1], b[1]))
+        made = self.one_list(test, a, b, node) if a[0] == b[0] == "array" else None
+        if made is None:
+            self.fail(node, "values of different kinds returned in different places")
+        return made
+
+    def one_list(self, test, a, b, node, shown="", frozen=True):
+        """The list that is a if the test holds and b if not. None if naiv cannot say it."""
+        if a == b:
+            return a
+        x, y = self.unit.arrays[a[1]], self.unit.arrays[b[1]]
+        empty = [z.kind == "list" and z.sizes == [ZERO] for z in (x, y)]
+        like = y if empty[0] else x
+        if not any(empty) and (x.type != y.type or len(x.sizes) != len(y.sizes)) or x.letters != y.letters or (free(test) - self.scalars()) or any(e[0] == "busy_get" for e in walk(test)):
+            return None
+        ns = tuple(self.fresh("i") for _ in like.sizes)
+        sizes = [tidy(("if", test, ZERO if empty[0] else p, ZERO if empty[1] else q)) for p, q in zip(like.sizes if empty[0] else x.sizes, like.sizes if empty[1] else y.sizes)]
+        places = tuple(("var", v) for v in ns)
+        body = ("get", (y if empty[0] else x).name, *places) if any(empty) else ("if", test, ("get", x.name, *places), ("get", y.name, *places))
+        made = Array(self.fresh(shown or "list"), like.type, sizes, "list", ns, body, (ZERO,) * len(ns), shown, getattr(node, "lineno", 0), letters=x.letters, frozen=frozen)
+        self.unit.arrays[made.name] = made
+        self.unit.steps.append(made)
+        return "array", made.name
+
+    def chain(self, found, last, node):
+        """The first of some returns whose test holds, or else the last one: (when anything is returned, what)."""
+        when, value = last or (FALSE, None)
+        for test, v in reversed(found):
+            value = v if value is None else self.either(test, v, value, node)
+            when = TRUE if when == TRUE else test if when == FALSE else ("or", test, when)
+        return None if value is None else (when, value)
 
     def body(self, statements, scope, f):
-        """The value of a function body: local names, then returns that may sit under ifs. None if its end is reached."""
+        """(when it returns, what it returns) for some statements of a function, or None if they never return."""
+        found = []  # (test, value) of the returns under an if so far
         for k, s in enumerate(statements):
             self.clock += 1
             if isinstance(s, (ast.Import, ast.ImportFrom, ast.Pass)) or isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant):
@@ -907,30 +1082,34 @@ class Front(Loops):
             elif isinstance(s, (ast.Assign, ast.AnnAssign)):
                 self.assign_statement(s, scope)
             elif isinstance(s, ast.Return):
-                if s.value is None:
-                    self.fail(s, "return without a value")
-                if isinstance(s.value, ast.Tuple) or self.is_list(s.value, scope):
-                    self.fail(s, "a list or several values returned from inside an if or a helper function", "return them once, at the end of the function that is called from Python")
-                return self.expr(s.value, scope)
+                return self.chain(found, (TRUE, self.returned(s.value, scope, s)), s)
             elif isinstance(s, ast.If):
-                test = self.truth(self.expr(s.test, scope), s)
-                if not any(isinstance(x, (ast.Return, ast.FunctionDef)) for y in (*s.body, *s.orelse) for x in ast.walk(y)):
-                    one, other = self.branch(scope), self.branch(scope)
-                    self.body(s.body, one, f)
-                    self.body(s.orelse, other, f)
-                    if all(self.scalar(a) and self.scalar(b) for a, b in ((one[n], other[n]) for n in one.keys() & other.keys() if n[0] != "#") if a != b):
-                        self.join(scope, test, one, other, s)
-                        continue
+                test = self.keep("test", (self.holds(s.test, scope), BOOL))[0]
+                one, other, mark = self.branch(scope), self.branch(scope), self.mark()
+                yes, no = self.body(s.body, one, f), self.body(s.orelse, other, f)
+                ends = yes is not None and yes[0] == TRUE, no is not None and no[0] == TRUE
+                if ends == (True, True):
+                    return self.chain(found, (TRUE, self.either(test, yes[1], no[1], s)), s)
                 rest = statements[k + 1:]
-                yes = self.body([*s.body, *rest], self.branch(scope), f)
-                no = self.body([*s.orelse, *rest], self.branch(scope), f)
-                if yes is None or no is None:
-                    self.fail(s, f"{f.name} can end without returning a value")
-                return self.choose(test, yes, no, s)
+                later = {x.id for y in rest for x in ast.walk(y) if isinstance(x, ast.Name)}
+                if not any(ends) and any(self.clash(one[n], other[n]) for n in one.keys() & other.keys() & later):
+                    # A name stands for two different things from here on: go on separately.
+                    self.copies += 1
+                    if self.copies > 64:
+                        self.fail(s, "too many ways through this function", "give each way a function of its own")
+                    self.back_to(mark)
+                    yes, no = self.body([*s.body, *rest], self.branch(scope), f), self.body([*s.orelse, *rest], self.branch(scope), f)
+                    if yes is None or no is None or yes[0] != TRUE or no[0] != TRUE:
+                        self.fail(s, f"{f.name} can end without returning a value")
+                    return self.chain(found, (TRUE, self.either(test, yes[1], no[1], s)), s)
+                for way, t in ((yes, test), (no, ("not", test))):
+                    if way is not None:
+                        found.append((t if way[0] == TRUE else ("and", t, way[0]), way[1]))
+                self.join(scope, test, None if ends[0] else one, None if ends[1] else other, s)
             elif isinstance(s, ast.For):
                 back = self.for_statement(s, scope)
                 if back:
-                    return self.choose(back[0], back[1], self.value(statements[k + 1:], scope, f), s)
+                    found.append(back)
             elif isinstance(s, ast.AugAssign) and isinstance(s.target, (ast.Name, ast.Subscript)):
                 plain = ast.copy_location(ast.Assign([s.target], ast.copy_location(ast.BinOp(load(s.target), s.op, s.value), s)), s)
                 if isinstance(s.target, ast.Name) and scope.get(s.target.id, ("",))[0] == "array":
@@ -940,12 +1119,29 @@ class Front(Loops):
                     and not s.value.args and not s.value.keywords and scope.get(s.value.func.value.id, ("",))[0] == "array":
                 name = s.value.func.value.id
                 self.only_name(name, scope, s)
-                call = ast.copy_location(ast.Call(ast.copy_location(ast.Name("sorted", ast.Load()), s), [ast.copy_location(ast.Name(name, ast.Load()), s)], []), s)
-                scope[name] = ("array", self.define(call, scope, self.fresh(name), name))
+                scope[name] = ("array", self.define(own_call("sorted", ast.copy_location(ast.Name(name, ast.Load()), s)), scope, self.fresh(name), name))
             else:
                 self.fail(s, f"{type(s).__name__.lower()} statements are not part of the language",
                           "use for loops that count or collect, sum, min, max, any, all, and functions that call themselves")
-        return None
+        return self.chain(found, None, statements[-1] if statements else f)
+
+    def returned(self, n, scope, node):
+        if n is None:
+            self.fail(node, "return without a value")
+        if isinstance(n, ast.Tuple):
+            if any(isinstance(x, ast.Tuple) for x in n.elts):
+                self.fail(node, "a tuple inside a result")
+            return "tuple", tuple(self.returned(x, scope, node) for x in n.elts)
+        return ("array", self.define(n, scope, self.fresh("result"))) if self.is_list(n, scope) else self.expr(n, scope)
+
+    def clash(self, a, b):
+        """Do the two branches of an if leave a name with meanings that `join` cannot bring together?"""
+        if a == b or self.scalar(a) and self.scalar(b) or "gone" in (a[0], b[0]):
+            return False
+        if a[0] == b[0] == "array":
+            x, y = self.unit.arrays[a[1]], self.unit.arrays[b[1]]
+            return not any(z.kind == "list" and z.sizes == [ZERO] for z in (x, y)) and (x.type != y.type or len(x.sizes) != len(y.sizes)) or x.letters != y.letters
+        return True
 
     def assign_statement(self, s, scope):
         """name = value outside any loop."""
@@ -962,8 +1158,8 @@ class Front(Loops):
         target, = targets
         if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) and scope.get(target.value.id, ("",))[0] == "array":
             self.set_one(target, s, scope)
-        elif isinstance(s.value, ast.Call) and self.called(s.value) == "range" and isinstance(target, ast.Name) and self.function_named("range", scope) is None:
-            scope[target.id] = ("range", s.value, dict(scope))
+        elif isinstance(s.value, ast.Call) and self.called(s.value, scope) == "range" and isinstance(target, ast.Name):
+            scope[target.id] = ("range", tuple(self.keep("end", (a, INT))[0] for a in self.arguments(s.value, scope)))
         elif isinstance(target, ast.Tuple) and isinstance(s.value, ast.Tuple) and len(target.elts) == len(s.value.elts):
             for t, v in zip(target.elts, [self.argument(v, scope) for v in s.value.elts]):
                 self.assign(t, v, scope)
@@ -976,8 +1172,8 @@ class Front(Loops):
         else:
             scope[target.id] = self.shared(target.id, self.keep(target.id, self.expr(s.value, scope)))
 
-    def busy_type(self, name):
-        found = self.scope_before_loop.get(name)
+    def busy_type(self, key):
+        found = self.before_loop.get(key)
         return self.unit.arrays[found].type if found else INT
 
     def set_one(self, target, s, scope):
@@ -994,6 +1190,9 @@ class Front(Loops):
         before = ("get", old.name, ("var", i)) if free(old.body or ZERO) or old.kind != "list" else old.body
         at = at if self.natural(at) else ("if", ("lt", at, ZERO), ("add", at, old.sizes[0]), at)
         made = Array(self.fresh(name), old.type, old.sizes, "list", (i,), ("if", ("eq", ("var", i), at), value[0], before), (ZERO,), name, s.lineno)
+        if (free(made.body) | free(made.sizes[0])) - {i} - self.scalars():
+            self.fail(s, f"{name} is changed inside a loop here", INSTEAD)
+        self.settled(s, made.body)
         self.unit.arrays[made.name] = made
         self.unit.steps.append(made)
         scope[name] = ("array", made.name)
@@ -1003,7 +1202,7 @@ class Front(Loops):
             return True
         if isinstance(n, (ast.ListComp, ast.List)) or isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Slice):
             return True
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("sorted", "list"):
+        if isinstance(n, ast.Call) and self.called(n, scope) in ("sorted", "list"):
             return True
         if not isinstance(n, ast.Name):
             return False
@@ -1015,7 +1214,7 @@ class Front(Loops):
     def keep(self, shown, value):
         """A local name: computed once if it takes a loop, else simply its expression."""
         e, t = value
-        if not any(x[0] in ("reduce", "call") for x in walk(e)) or free(e) - self.scalars():
+        if not any(x[0] in ("reduce", "call") for x in walk(e)) or free(e) - self.scalars() or any(x[0] == "busy_get" for x in walk(e)):
             return value
         name = self.fresh(shown)
         self.unit.steps.append((name, e, t))
@@ -1036,10 +1235,19 @@ class Front(Loops):
                 self.result(s.value, self.scope)
                 return self.finish()
             if isinstance(s, (ast.If, ast.For)) and any(isinstance(x, ast.Return) for x in ast.walk(s)):
-                self.unit.results.append(self.value([s, *body], self.scope, f))
+                self.deliver(self.value([s, *body], self.scope, f), s)
                 return self.finish()
             self.body([s], self.scope, f)
         self.fail(f, f"{f.name} can end without returning a value")
+
+    def deliver(self, value, node):
+        """Make what `value` found the result."""
+        self.unit.shape = "tuple" if value[0] == "tuple" else "one"
+        for v in value[1] if value[0] == "tuple" else [value]:
+            if v[0] == "array" and self.unit.arrays[v[1]].kind == "input":
+                self.scope["#result"] = v
+                v = "array", self.define(own_call("list", ast.copy_location(ast.Name("#result", ast.Load()), node)), self.scope, self.fresh("result"))
+            self.unit.results.append(self.unit.arrays[v[1]] if v[0] == "array" else v)
 
     def result(self, n, scope):
         parts = n.elts if isinstance(n, ast.Tuple) else [n]
@@ -1048,7 +1256,7 @@ class Front(Loops):
             if self.is_list(p, scope):
                 name = self.define(p, scope, self.fresh("result"))
                 if self.unit.arrays[name].kind == "input":  # one of the arguments: hand out a copy
-                    name = self.define(ast.copy_location(ast.Call(ast.Name("list", ast.Load()), [p], []), p), scope, self.fresh("result"))
+                    name = self.define(own_call("list", p), scope, self.fresh("result"))
                 self.unit.results.append(self.unit.arrays[name])
             elif isinstance(p, ast.Tuple):
                 self.fail(p, "a tuple inside a result")
@@ -1063,11 +1271,25 @@ class Front(Loops):
         return self.unit
 
 
+@dataclass
+class Unread:
+    """A name of a file that was read without running it, whose value nobody knows yet."""
+
+    line: int
+
+
 class Nothing:
     """The outside of a program that has none."""
 
     def find(self, name):
         return None
+
+
+def own_call(name, argument):
+    """A call of one of Python's functions that the compiler makes itself, whatever the program calls that name."""
+    f = ast.copy_location(ast.Name(name, ast.Load()), argument)
+    f.own = True
+    return ast.copy_location(ast.Call(f, [argument], []), argument)
 
 
 def inner_name(name):
@@ -1102,6 +1324,6 @@ def load(n):
         ast.Name(n.id, ast.Load()) if isinstance(n, ast.Name) else ast.Subscript(n.value, n.slice, ast.Load()), n)), n)
 
 
-BUILTINS = {"sum", "min", "max", "any", "all", "len", "abs", "int", "float", "bool", "range", "enumerate", "zip", "reversed", "sorted", "set", "combinations", "sqrt", "ord"}
+BUILTINS = {"sum", "min", "max", "any", "all", "len", "abs", "int", "float", "bool", "range", "enumerate", "zip", "reversed", "sorted", "list", "set", "combinations", "sqrt", "ord"}
 
 __all__ = ["Array", "Front", "Unit", "tables"]

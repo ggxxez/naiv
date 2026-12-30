@@ -65,14 +65,16 @@ def small(note, r, size):
 
 
 def outcome(f, args):
+    """What a program answers, or the error it stops with."""
     try:
         return f(*args)
     except Exception as e:  # noqa: BLE001
-        return type(e).__name__
+        return e
 
 
 def questions(f: Fast, most=5, tries=400, seed=1):
-    """The few small inputs that tell the program from most of its variants: [(arguments, answer, what it settles)]."""
+    """The few small inputs that tell the program from most of its variants: ([(arguments, answer, what it settles)], how many variants these
+    rule out, how many there are, how many of the inputs tried had an answer)."""
     right = python(f)
     others = []
     for what, tree in variants(f.tree):
@@ -81,14 +83,15 @@ def questions(f: Fast, most=5, tries=400, seed=1):
         g.tree = tree
         others.append((what, python(g)))
     r = random.Random(seed)
-    tables = {}
+    tables, answered = {}, 0
     for k in range(tries):
         size = [1, 2, 2, 3, 3, 3, 4, 4][k % 8]
         args = [small(a.annotation, r, size) for a in f.tree.args.args]
         answer = outcome(right, args)
-        if isinstance(answer, str):  # an error: the program does not say what should happen
+        if isinstance(answer, Exception):  # the program does not say what should happen
             continue
-        shows = frozenset(i for i, (_, g) in enumerate(others) if outcome(g, args) != answer)
+        answered += 1
+        shows = frozenset(i for i, (_, g) in enumerate(others) if isinstance(other := outcome(g, args), Exception) or other != answer)
         weight = sum(len(a) if isinstance(a, (list, str)) else 1 for a in args) + sum(len(set(map(str, a))) for a in args if isinstance(a, list)) / 10
         if shows:
             tables[repr(args)] = (args, answer, shows, weight)
@@ -98,7 +101,7 @@ def questions(f: Fast, most=5, tries=400, seed=1):
         args, answer, shows, _ = max(tables.values(), key=lambda t: (len(t[2] & left) / (3 + t[3]), -t[3]))
         asked.append((args, answer, list(dict.fromkeys(others[i][0] for i in sorted(shows & left)))))
         left -= shows
-    return asked, whole - len(left), len(others)
+    return asked, whole - len(left), len(others), answered
 
 
 def spoken(f, args):

@@ -10,7 +10,8 @@ An expression is a nested tuple, so it can be compared, hashed and used as a dic
     ("lt", x, y) ("le", x, y) ("eq", x, y) ("ne", x, y)
     ("and", x, y) ("or", x, y) ("not", x) ("if", test, yes, no)
     fadd fsub fmul fneg fabs fmin2 fmax2 sqrt flt fle feq fne        the same on floating-point numbers
-    ("reduce", kind, ((var, low, high), ...), (condition, ...), body, default)     kind: sum, min, max, any
+    ("reduce", kind, ((var, low, high), ...), (condition, ...), body, default)     kind: sum, min, max, any. The default of a sum of
+                                     floats is what they are added to, one by one; without one it is Python's sum(), which rounds better
     ("call", "f", argument, ...)     a recursive function, whose results are kept in a table
     ("exact", x)  ("ratio", x, y)    a whole number as a float, which must be exact; x / y of two whole numbers, rounded once
     ("fpow", x, y)                   a float to a power
@@ -120,6 +121,14 @@ def fold_and(conditions):
     return out or TRUE
 
 
+def fold_or(tests):
+    """One test that holds when any of these does."""
+    out = None
+    for t in reversed(list(tests)):
+        out = t if out is None else ("or", t, out)
+    return out or FALSE
+
+
 def conjuncts(e):
     """The conditions joined by `and` in e, in order."""
     return [*conjuncts(e[1]), *conjuncts(e[2])] if e[0] == "and" else [e]
@@ -198,6 +207,12 @@ def tidy(e):
     return rebuild(e, tidy)
 
 
+def first_hit(kind, binders, body):
+    """Is this the smallest or largest position that qualifies, so that the loop can stop at the first one it meets?"""
+    return kind in ("min", "max") and len(binders) == 1 and (kind == "max") == binders[0][0].endswith("_down") and body[0] in ("var", "add") \
+        and constant(combine(poly(body), poly(("var", binders[0][0])), -1)) is not None
+
+
 def moves(lo, hi):
     """Does the length of this range grow with the data? range(max(0, i - 5), i) has five items at most."""
     lows, highs = (lo[1:] if lo[0] == "max2" else (lo,)), (hi[1:] if hi[0] == "min2" else (hi,))
@@ -264,7 +279,7 @@ def _bound_atom(atom, ranges, top):
     if k == "if" and atom[1][0] == "lt" and atom[1][2] == ZERO and atom[2][0] == "max2" and atom[3][0] == "min2" and ZERO in atom[2]:
         # A slice bound that may count from the end stays inside the list whatever it is.
         size = next((x for x in atom[3][1:] if x != atom[1][1]), None)
-        if size is not None and not free(size) & ranges.keys():
+        if size is not None and not free(size) & ranges.keys() and tidy(atom[2]) == tidy(("max2", ZERO, ("add", size, atom[1][1]))):
             return size if top else ZERO
     if k in ("min2", "max2", "if"):
         parts = [bound(x, ranges, top) for x in atom[-2:]]

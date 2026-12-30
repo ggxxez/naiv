@@ -18,9 +18,12 @@ typedef double f64;
 #define I64_MAX INT64_MAX
 
 /* Why a value could not be computed. Python would raise the same kind of error. */
-enum { OK, E_INDEX, E_ZERO, E_OVERFLOW, E_EMPTY, E_DEPTH, E_MEMORY, E_ORDER, E_ODD, E_FLOAT, E_ROOT, E_LARGE };
+enum { OK, E_INDEX, E_ZERO, E_OVERFLOW, E_EMPTY, E_DEPTH, E_MEMORY, E_ORDER, E_ODD, E_FLOAT, E_ROOT, E_LARGE,
+       E_LATER /* not known yet while a table is being filled */, E_BUDGET /* it is time to fill the table */ };
 static int error;
-static i64 depth, deepest, fallbacks;
+static i64 depth, deepest, limit, fallbacks, items; /* calls inside one another, how many there may be, and how many for now; numbers in the data */
+static int filling, stack_bits;
+static char *lowest; /* the end of the stack */
 
 /* Is a whole number the same as a float? */
 static int is_exact(i64 x) { return (x <= (i64)1 << 53 && x >= -((i64)1 << 53)) || (i128)(f64)x == x; }
@@ -40,28 +43,31 @@ static i64 floor_div(i64 a, i64 b) { i64 q = a / b; return q - ((a % b != 0) && 
 static i64 floor_mod(i64 a, i64 b) { i64 r = a % b; return r + ((r != 0 && ((r < 0) != (b < 0))) ? b : 0); }
 
 /* Memory of one run, released together. */
-static void **blocks;
-static i64 n_blocks, cap_blocks;
+typedef struct { void *p; i64 bytes; } Block;
+static Block *blocks;
+static i64 n_blocks, cap_blocks, taken;
 static jmp_buf escape; /* where to go when memory runs out */
 static i64 room(void) { static i64 all; if (!all) all = (i64)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE); return all; }
 static void *get(i64 bytes) {
   void *p = NULL;
-  if (bytes < 0 || bytes > room() || posix_memalign(&p, 64, bytes + 64)) longjmp(escape, 1);
-  if (n_blocks == cap_blocks) blocks = realloc(blocks, (cap_blocks = cap_blocks * 2 + 64) * sizeof(void *));
-  return blocks[n_blocks++] = p;
+  if (bytes < 0 || bytes > room() / 4 * 3 - taken || posix_memalign(&p, 64, bytes + 64)) longjmp(escape, 1);
+  if (n_blocks == cap_blocks) blocks = realloc(blocks, (cap_blocks = cap_blocks * 2 + 64) * sizeof(Block));
+  taken += bytes; blocks[n_blocks++] = (Block){p, bytes};
+  return p;
 }
 static void *zeroed(i64 bytes) { return memset(get(bytes), 0, bytes); }
-static void release(i64 from) { while (n_blocks > from) free(blocks[--n_blocks]); }
+static void release(i64 from) { while (n_blocks > from) { n_blocks--; taken -= blocks[n_blocks].bytes; free(blocks[n_blocks].p); } }
 /* Memory that outlives the loop it is asked for in. */
-static void **lasting;
+static Block *lasting;
 static i64 n_lasting, cap_lasting;
 static void *keep(i64 bytes) {
-  void *p = bytes < 0 || bytes > room() ? NULL : calloc(1, bytes + 64);
+  void *p = bytes < 0 || bytes > room() / 4 * 3 - taken ? NULL : calloc(1, bytes + 64);
   if (!p) longjmp(escape, 1);
-  if (n_lasting == cap_lasting) lasting = realloc(lasting, (cap_lasting = cap_lasting * 2 + 64) * sizeof(void *));
-  return lasting[n_lasting++] = p;
+  if (n_lasting == cap_lasting) lasting = realloc(lasting, (cap_lasting = cap_lasting * 2 + 64) * sizeof(Block));
+  taken += bytes; lasting[n_lasting++] = (Block){p, bytes};
+  return p;
 }
-static void release_all(void) { release(0); while (n_lasting) free(lasting[--n_lasting]); }
+static void release_all(void) { release(0); while (n_lasting) free(lasting[--n_lasting].p); taken = 0; }
 
 /* Results of a recursive function outside its table: open addressing on up to four whole-number arguments. */
 typedef struct { i64 *keys, *values; uint8_t *used; i64 cap, count; int width, brief; } Memo;
@@ -79,7 +85,13 @@ static i64 *memo_find(Memo *m, const i64 *k) {
   i64 at = memo_slot(m, k);
   return m->used[at] ? m->values + at : NULL;
 }
-static void memo_add(Memo *m, const i64 *k, i64 v) {
+/* 0 if nothing is known, 1 if *v is the result, or the number under which a failure was remembered. */
+static int memo_get(Memo *m, const i64 *k, i64 *v) {
+  if (!m->cap) return 0;
+  i64 at = memo_slot(m, k);
+  *v = m->values[at]; return m->used[at];
+}
+static void memo_add(Memo *m, const i64 *k, i64 v, int code) {
   if (m->count * 2 >= m->cap) {
     Memo old = *m;
     m->cap = old.cap ? old.cap * 2 : 256;
@@ -87,12 +99,12 @@ static void memo_add(Memo *m, const i64 *k, i64 v) {
     m->keys = ask(m->cap * m->width * 8); m->values = ask(m->cap * 8); m->used = ask(m->cap);
     for (i64 i = 0; i < old.cap; i++) if (old.used[i]) {
       i64 at = memo_slot(m, old.keys + i * m->width);
-      memcpy(m->keys + at * m->width, old.keys + i * m->width, m->width * 8); m->values[at] = old.values[i]; m->used[at] = 1;
+      memcpy(m->keys + at * m->width, old.keys + i * m->width, m->width * 8); m->values[at] = old.values[i]; m->used[at] = old.used[i];
     }
   }
   i64 at = memo_slot(m, k);
   if (!m->used[at]) m->count++;
-  memcpy(m->keys + at * m->width, k, m->width * 8); m->values[at] = v; m->used[at] = 1;
+  memcpy(m->keys + at * m->width, k, m->width * 8); m->values[at] = v; m->used[at] = code;
 }
 static i64 bits_of(f64 x) { i64 b; memcpy(&b, &x, 8); return b; }
 static f64 from_bits(i64 b) { f64 x; memcpy(&x, &b, 8); return x; }
@@ -120,6 +132,11 @@ static i64 float_key(f64 x) { i64 b = bits_of(x == 0 ? 0.0 : x); return b < 0 ? 
 static void sort_i64(i64 *out, const i64 *in, i64 n) {
   i64 *order = get(n * 8); sort_order(n, in, order);
   for (i64 i = 0; i < n; i++) out[i] = in[order[i]];
+}
+static void sort_bool(int *out, const int *in, i64 n) {
+  i64 no = 0;
+  for (i64 i = 0; i < n; i++) no += !in[i];
+  for (i64 i = 0; i < n; i++) out[i] = i >= no;
 }
 static void sort_f64(f64 *out, const f64 *in, i64 n) {
   i64 *key = get(n * 8), *order = get(n * 8);
@@ -157,7 +174,7 @@ static void index_number(Index *x) {
   }
   for (i64 i = 0; i < n; i++) {
     const i64 *k = x->names + i * x->width; i64 *seen = memo_find(&x->ids, k);
-    if (seen) x->group[i] = *seen; else { memo_add(&x->ids, k, x->groups); x->group[i] = x->groups++; }
+    if (seen) x->group[i] = *seen; else { memo_add(&x->ids, k, x->groups, 1); x->group[i] = x->groups++; }
   }
 }
 /* The number of the group with this key, or -1. */
@@ -243,13 +260,15 @@ static i128 *prefix_sums(i64 n, const i64 *v, const i64 *order) {
 }
 typedef struct { f64 a, b; } Two; /* an unevaluated sum of two doubles */
 static Two two_add(Two x, f64 y) { f64 s = x.a + y, t = s - x.a, e = (x.a - (s - t)) + (y - t) + x.b; f64 h = s + e; return (Two){h, e - (h - s)}; }
+/* After the n + 1 totals comes the smallest difference that is certain to be right. */
 static Two *prefix_twos(i64 n, const f64 *v, const i64 *order, int *bad) {
-  Two *p = get((n + 1) * 16), s = {0, 0};
+  Two *p = get((n + 2) * 16), s = {0, 0};
   f64 all = 0, least = INFINITY;
   p[0] = s;
   for (i64 i = 0; i < n; i++) { f64 y = v[order[i]], size = fabs(y); p[i + 1] = s = two_add(s, y); all += size; if (size > 0 && size < least) least = size; }
   /* The difference of two running totals must be as good as adding up the items between them, however small these are. */
-  if (!isfinite(all) || all > least * 0x1p53) *bad = 1;
+  if (!isfinite(all)) *bad = 1;
+  p[n + 1].a = all > least * 0x1p53 ? all * 0x1p-52 : 0;
   return p;
 }
 static f64 two_minus(Two x, Two y) { Two s = two_add(two_add(x, -y.a), -y.b); return s.a + s.b; }
@@ -395,7 +414,7 @@ typedef struct { Line *v; i64 n, cap, low, high; } Lines;
 static Lines *lines_new(i64 low, i64 high) { Lines *t = get(sizeof *t); t->cap = 1024; t->v = get(t->cap * sizeof(Line)); t->n = 0; t->low = low; t->high = high; return t; }
 static i128 line_at(const Line *l, i64 x) { return (i128)l->q * x + l->c; }
 static int lines_node(Lines *t, i64 q, i64 c) {
-  if (t->n == t->cap) { Line *v = get(t->cap * 2 * sizeof(Line)); memcpy(v, t->v, t->n * sizeof(Line)); t->v = v; t->cap *= 2; }
+  if (t->n == t->cap) { Line *v = keep(t->cap * 2 * sizeof(Line)); /* it may grow inside a loop further in */ memcpy(v, t->v, t->n * sizeof(Line)); t->v = v; t->cap *= 2; }
   t->v[t->n] = (Line){q, c, -1, -1}; return t->n++;
 }
 static void lines_add(Lines *t, i64 q, i64 c) {

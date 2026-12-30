@@ -189,7 +189,7 @@ def same(got, want):
         if isinstance(got, str) or isinstance(want, str):
             return False
         return got == want or got != got and want != want or abs(got - want) <= 1e-9 * max(abs(got), abs(want), 1e-3)
-    return got == want and isinstance(got, str) == isinstance(want, str)
+    return got == want and isinstance(got, str) == isinstance(want, str) and isinstance(got, bool) == isinstance(want, bool)
 
 
 ERRORS = IndexError, ValueError, ZeroDivisionError, RecursionError, OverflowError
@@ -220,7 +220,7 @@ def one(seed, runs=12, mark=lambda who: None, wild=None):
         mark("Python")
         try:
             want = right(*copy.deepcopy(args))
-        except (*ERRORS, NameError) as e:
+        except (*ERRORS, NameError, TypeError) as e:
             want = type(e)
         mark("naiv")
         try:

@@ -112,7 +112,7 @@ def ask(args):
         if problem := unusual(f):
             print(f"{f.tree.name}: {problem}", file=sys.stderr)
             return 1
-        asked, settled, tried = questions(f, args.most)
+        asked, settled, tried, answered = questions(f, args.most)
         out.append({"function": f.tree.name, "means": ast.get_docstring(f.tree) or "", "questions": [{"inputs": a, "answer": b, "settles": c} for a, b, c in asked],
                     "variants": tried, "told_apart": settled})
         if not args.json:
@@ -122,6 +122,8 @@ def ask(args):
             if asked:
                 rest = "" if settled == tried else " The others gave the same answers on every small input tried."
                 print(f"    If so, {settled} of {tried} programs that differ in one small thing are ruled out.{rest}\n")
+            elif not answered:
+                print("    No question found: the program stopped with an error on every small input tried.\n")
             else:
                 print("    No question found: no small input shows a difference between this program and similar ones.\n")
     if args.function and not out:

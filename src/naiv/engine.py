@@ -9,6 +9,7 @@ import hashlib
 import inspect
 import os
 import pathlib
+import secrets
 import shutil
 import subprocess
 import textwrap
@@ -17,13 +18,14 @@ import tokenize
 from array import array
 
 from .core import NaivError
-from .front import BOOL, FLOAT, INT, TEXT, Array, Front
+from .front import BOOL, FLOAT, INT, TEXT, Array, Front, Unread
 from .gen import Gen, written_depth
 
 ERRORS = {1: (IndexError, "list index out of range"), 2: (ZeroDivisionError, "division by zero"), 3: (OverflowError, "a result does not fit in 64 bits"),
           4: (ValueError, "min() or max() of nothing, and no default"), 5: (RecursionError, "a function keeps calling itself"), 6: (MemoryError, "there is not enough memory"),
-          7: (NaivError, "a table entry is read before the loop has filled it"), 9: (OverflowError, "a whole number above 2**53 meets a float, which cannot hold it exactly"),
-          10: (ValueError, "the root of a negative number"), 11: (OverflowError, "a power is too large for a float")}
+          7: (NaivError, "a table entry is read before the loop has filled it, or a loop fills it from a negative index on"),
+          9: (OverflowError, "a whole number above 2**53 meets a float, which cannot hold it exactly"),
+          10: (ValueError, "the root of a negative number"), 11: (OverflowError, "a power is too large for a float"), 12: (RecursionError, "a function keeps calling itself")}
 MEMORY, ODD = 6, 8  # out of memory; an infinity or a nan in the data
 
 
@@ -38,8 +40,20 @@ def compiler():
     raise NaivError("no C compiler found", hint="install clang or gcc, or set CC")
 
 
-def build(source: str) -> ctypes.CDLL:
+BUILDING = threading.Lock()
+LIBRARIES = {}  # file -> (library, lock). A library keeps its data in static variables, so only one thread may run it at a time.
+
+
+def build(source: str):
     """Compile C to a shared library, once for each source."""
+    with BUILDING:
+        path = compiled(source)
+        if path not in LIBRARIES:
+            LIBRARIES[path] = ctypes.CDLL(path), threading.Lock()
+        return LIBRARIES[path]
+
+
+def compiled(source: str) -> str:
     cc = compiler()
     flags = [*os.environ.get("NAIV_OPT", "-O2").split(), "-march=native", "-shared", "-fPIC", "-w", "-fno-math-errno", "-ffp-contract=off", "-lm", "-lpthread"]
     key = hashlib.sha256("\0".join([cc, *flags, source]).encode()).hexdigest()[:32]
@@ -47,7 +61,8 @@ def build(source: str) -> ctypes.CDLL:
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"{key}.so"
     if not target.exists():
-        code, made = folder / f"{key}.{os.getpid()}.c", folder / f"{key}.{os.getpid()}.so"
+        mine = f"{key}.{os.getpid()}.{secrets.token_hex(4)}"
+        code, made = folder / f"{mine}.c", folder / f"{mine}.so"
         code.write_text(source)
         done = subprocess.run([cc, str(code), "-o", str(made), *flags], capture_output=True, text=True)
         if done.returncode and "native" in done.stderr:  # some compilers do not know the processor they run on
@@ -56,12 +71,12 @@ def build(source: str) -> ctypes.CDLL:
             raise AssertionError(f"internal error: the generated C does not compile\n{done.stderr[:2000]}")
         os.replace(made, target)
         code.unlink()
-    return ctypes.CDLL(str(target))
+    return str(target)
 
 
 def kind_of(name, value, note=None):
     """The type of an argument: a scalar type, or an Array for a list. The annotation decides where the value leaves it open."""
-    wanted = written_type(note)
+    wanted, shown = written_type(note), name.removesuffix("_p")
     if isinstance(value, bool):
         return BOOL
     if isinstance(value, int):
@@ -70,32 +85,30 @@ def kind_of(name, value, note=None):
         return FLOAT
     if isinstance(value, str):
         return Array(name, TEXT, [("var", f"{name}_n0")], letters=True)
-    if hasattr(value, "tolist") and hasattr(value, "dtype"):
-        value = value.tolist()
     if isinstance(value, (list, tuple, range, array)):
         flat, rows = value, None
         if len(value) and isinstance(value[0], (list, tuple)):
             if any(not isinstance(r, (list, tuple)) or len(r) != len(value[0]) for r in value):
-                raise NaivError(f"the rows of {name} differ in length")
+                raise NaivError(f"the rows of {shown} differ in length")
             rows = len(value[0])
             flat = [x for r in value for x in r]
         elif not len(value) and wanted[0] == 2:
             rows = 0
         types = {type(x) for x in flat} if not isinstance(value, range) else {int}
-        t = TEXT if types == {str} else FLOAT if float in types and types <= {int, float, bool} else INT if types <= {int, bool} else None
+        t = TEXT if types == {str} else FLOAT if float in types and types <= {int, float, bool} else BOOL if types == {bool} else INT if types <= {int, bool} else None
         if t is None:
-            raise NaivError(f"{name} holds {', '.join(sorted(x.__name__ for x in types))}", hint="lists may hold whole numbers, floats or strings, but not a mixture")
-        if not types and wanted[1] in ("float", "str"):
-            t = FLOAT if wanted[1] == "float" else TEXT
+            raise NaivError(f"{shown} holds {', '.join(sorted(x.__name__ for x in types))}", hint="lists may hold whole numbers, floats or strings, but not a mixture")
+        if not types and wanted[1] in ("float", "str", "bool"):
+            t = {"float": FLOAT, "str": TEXT, "bool": BOOL}[wanted[1]]
         elif t == INT and wanted[1] == "float" and max(map(abs, flat)) <= EXACT:
             t = FLOAT
         if t == FLOAT and int in types and any(type(x) is int and abs(x) > EXACT for x in flat):
-            raise OverflowError(f"{name} holds floats and a whole number above 2**53, which a float cannot hold exactly")
+            raise OverflowError(f"{shown} holds floats and a whole number above 2**53, which a float cannot hold exactly")
         sizes = [("var", f"{name}_n0")]
         if rows is not None:  # rows of a few items are points or pairs, and their length is part of the program
             sizes.append(("int", rows) if rows <= 8 else ("var", f"{name}_n1"))
         return Array(name, t, sizes)
-    raise NaivError(f"{name} is a {type(value).__name__}", hint="arguments may be numbers, strings, lists, and lists of equally long lists")
+    raise NaivError(f"{shown} is a {type(value).__name__}", hint="arguments may be numbers, strings, lists, and lists of equally long lists")
 
 
 EXACT = 1 << 53
@@ -108,6 +121,26 @@ def written_type(note):
     while text.partition("[")[0].lower() in ("list", "sequence", "tuple", "iterable") and text.endswith("]"):
         text, depth = text.partition("[")[2][:-1].removesuffix(",..."), depth + 1
     return depth, text
+
+
+def plain_python(value):
+    """A number or an array of numpy as Python's own numbers and lists."""
+    return value.tolist() if hasattr(value, "tolist") and hasattr(value, "dtype") else value
+
+
+def tree_of(function):
+    """The definition of a function, always the same object, with the line numbers of its file. None if it cannot be read."""
+    tree = getattr(function, "_naiv_tree", None)
+    if tree is None and not hasattr(function, "__wrapped__"):  # a wrapper does more than the source it shows
+        try:
+            tree = ast.parse(textwrap.dedent(inspect.getsource(function))).body[0]
+        except (OSError, TypeError, SyntaxError, IndexError):
+            return None
+        if not isinstance(tree, ast.FunctionDef) or tree.name != function.__name__:  # a lambda, for one
+            return None
+        ast.increment_lineno(tree, function.__code__.co_firstlineno - 1)
+        function._naiv_tree = tree
+    return tree
 
 
 class Outside:
@@ -128,20 +161,13 @@ class Outside:
     def find(self, name):
         value = self.raw(name)
         self.used.append((self, name, copy.deepcopy(value) if isinstance(value, (list, tuple)) else value))
-        if isinstance(value, Fast):
-            value = value.function
-        if isinstance(value, functools._lru_cache_wrapper):
-            value = value.__wrapped__
-        if inspect.isfunction(value):
-            try:
-                tree = getattr(value, "_naiv_tree", None) or ast.parse(textwrap.dedent(inspect.getsource(value))).body[0]
-            except (OSError, TypeError, SyntaxError):
-                return None
-            if isinstance(tree, ast.FunctionDef):
-                tree.outside = Outside(value, self.used)
-                return tree
-            return None
-        return value
+        while isinstance(value, (Fast, functools._lru_cache_wrapper)):  # naiv remembers results anyway
+            value = value.function if isinstance(value, Fast) else value.__wrapped__
+        tree = tree_of(value) if inspect.isfunction(value) else None
+        if tree is None:
+            return value
+        tree.outside = Outside(value, self.used)
+        return tree
 
     @staticmethod
     def same(used):
@@ -167,26 +193,27 @@ class Program:
             self.gen.planner = Planner(self.gen)
         self.source = self.gen.program()
         self.notes = self.gen.notes
-        self.library = None
-        self.lock = threading.Lock()
+        self.library = self.lock = None
         self.fallbacks = 0
-        self.written, self.runs = written_depth(self.unit), self.gen.deepest
+        self.written, self.runs = written_depth(self.unit, self.gen.used), self.gen.deepest
 
     def report(self) -> dict:
         """What the compiler did, as plain data."""
         steps = list(dict.fromkeys(n["how"] for n in self.notes))
         logs = self.gen.sorts or any(w in s for s in steps for w in ("sorted", "tree", "sweep", "wavelet", "convolution"))
-        return {"as_written": growth(self.written, self.gen.sorts and self.written == 1), "runs_in": growth(self.runs, logs and (self.runs < self.written or self.runs == 1)), "faster": self.runs < self.written, "steps": steps,
+        return {"as_written": growth(self.written, self.gen.sorts and self.written == 1),
+                "runs_in": growth(self.runs, logs and (self.runs < self.written or self.runs == 1)), "faster": self.runs < self.written, "steps": steps,
                 "why_not": self.why_not() if self.runs > 1 else []}
 
     def why_not(self):
         out = sorted(set(self.gen.planner.reasons())) if self.gen.planner else []
         tables = [a for a in self.unit.arrays.values() if a.kind == "function" and len(a.vars) > 1]
-        return out + [f"{a.shown} has {len(a.vars)} arguments, and every combination of them is computed" for a in tables]
+        return out + [f"{a.shown} has {len(a.vars)} arguments, and every combination of them may be asked for" for a in tables]
 
     def __call__(self, values):
         if self.library is None:
-            self.library = build(self.source)
+            library, self.lock = build(self.source)
+            self.library = library  # last, for other threads that look at the same moment
         values = dict(zip((n for n, _ in self.unit.params), values)) | self.unit.given
         constants = {n: k[1] if k[0] == "constant" else values[k[1]] for n, k in self.unit.params if isinstance(k, tuple)}
         texts = [values[n] for n, k in self.unit.params if isinstance(k, Array) and k.type == TEXT]
@@ -198,11 +225,9 @@ class Program:
             if isinstance(kind, tuple):
                 cell.i = rank[constants[name]]
             elif isinstance(kind, Array):
-                if hasattr(value, "tolist"):
-                    value = value.tolist()
                 flat = flatten(value) if len(kind.sizes) == 2 else value
                 try:
-                    data = array("d", flat) if kind.type == FLOAT else array("q", [rank[x] for x in flat] if kind.type == TEXT else flat)
+                    data = array("d", flat) if kind.type == FLOAT else array("i", flat) if kind.type == BOOL else array("q", [rank[x] for x in flat] if kind.type == TEXT else flat)
                 except OverflowError:
                     raise OverflowError(f"{name.removesuffix('_p')} holds a number that does not fit in 64 bits") from None
                 kept.append(data)
@@ -262,18 +287,21 @@ class Fast:
     def __init__(self, function, naive=False):
         functools.update_wrapper(self, function)
         if not inspect.isfunction(function):
-            raise NaivError(f"{getattr(function, '__name__', function)} is not a plain Python function", hint="put @fast directly above def, below any other decorator")
-        self.function, self.naive, self.programs = function, naive, {}
-        try:
-            self.tree = ast.parse(textwrap.dedent(inspect.getsource(function))).body[0]
-        except (OSError, TypeError, SyntaxError, IndexError):
-            raise NaivError(f"the source of {function.__name__} is not available") from None
+            raise NaivError(f"{getattr(function, '__name__', function)} is not a plain Python function",
+                            hint="put @fast directly above def, below any other decorator; a cache is not needed, since naiv remembers results")
+        self.function, self.naive, self.programs, self.tree = function, naive, {}, tree_of(function)
+        if self.tree is None:
+            raise NaivError(f"the source of {function.__name__} is not available", hint="fast needs a function made with def, in a file or a notebook, directly below @fast")
         self.signature = inspect.signature(function)
 
     def program(self, *args, **named) -> Program:
+        return self.compiled(self.bound(args, named))
+
+    def bound(self, args, named):
+        """The arguments of a call by name, as Python's own numbers and lists."""
         bound = self.signature.bind(*args, **named)
         bound.apply_defaults()
-        return self.compiled(bound.arguments)
+        return {n: plain_python(v) for n, v in bound.arguments.items()}
 
     def compiled(self, arguments, naive=False, odd=0) -> Program:
         """The program for arguments of these types."""
@@ -292,22 +320,19 @@ class Fast:
         return self._notes
 
     def __call__(self, *args, **named):
-        bound = self.signature.bind(*args, **named)
-        bound.apply_defaults()
-        values = list(bound.arguments.values())
+        arguments = self.bound(args, named)
+        values = list(arguments.values())
         try:
-            return self.compiled(bound.arguments)(values)
+            return self.compiled(arguments)(values)
         except Odd:  # with an infinity or a nan in the data, only the order that Python takes gives what Python gives
-            return self.compiled(bound.arguments, odd=2 if any(has_nan(v) for v in values) else 1)(values)
+            return self.compiled(arguments, odd=2 if any(has_nan(v) for v in values) else 1)(values)
         except MemoryError:  # the faster algorithms need more room than the loops do
             if self.naive:
                 raise
-            return self.compiled(bound.arguments, naive=True)(values)
+            return self.compiled(arguments, naive=True)(values)
 
 
 def has_nan(value):
-    if hasattr(value, "tolist"):
-        value = value.tolist()
     return any(x != x for x in flatten(value)) if isinstance(value, (list, tuple, array)) else value != value
 
 
@@ -320,7 +345,7 @@ def load(path):
     """The functions of a Python file, without running the file: a list of Fast objects in order, by name."""
     with tokenize.open(path) as f:
         tree = ast.parse(f.read(), str(path))
-    space, out, kept = {"__name__": "naiv_program"}, [], []
+    space, out, kept, unread = {"__name__": "naiv_program"}, [], [], {}
     for s in tree.body:
         if isinstance(s, (ast.Import, ast.ImportFrom)):
             names = [a.name for a in s.names] if isinstance(s, ast.Import) else [s.module]
@@ -330,22 +355,45 @@ def load(path):
         elif isinstance(s, ast.FunctionDef):
             s.decorator_list = []
             kept.append(s)
-        elif isinstance(s, (ast.Assign, ast.AnnAssign)) and s.value is not None and plain(s.value):
+        elif isinstance(s, (ast.Assign, ast.AnnAssign)) and s.value is not None and plain(s.value) and not {n.id for n in ast.walk(s.value) if isinstance(n, ast.Name)} & unread.keys():
             kept.append(s)
+            for n in written(s):
+                unread.pop(n, None)
+        else:  # not run, so nobody knows what the names it changes hold from here on
+            unread |= {n: Unread(s.lineno) for n in written(s)}
     try:
         exec(compile(ast.Module(kept, []), str(path), "exec"), space)
     except (NameError, ArithmeticError, TypeError, ValueError, AttributeError) as e:
         raise NaivError(f"the file cannot be loaded: {e}", hint="outside its functions, a file may only define constants made of numbers, texts and lists") from None
+    space |= unread
     for s in kept:
-        if isinstance(s, ast.FunctionDef) and space.get(s.name) is not None:
+        if isinstance(s, ast.FunctionDef) and inspect.isfunction(space.get(s.name)):
             space[s.name]._naiv_tree = s
     for s in kept:
-        if isinstance(s, ast.FunctionDef) and space[s.name]._naiv_tree is s:
+        if isinstance(s, ast.FunctionDef) and getattr(space[s.name], "_naiv_tree", None) is s:
             f = Fast.__new__(Fast)
             functools.update_wrapper(f, space[s.name])
             f.function, f.naive, f.programs, f.tree, f.signature = space[s.name], False, {}, s, inspect.signature(space[s.name])
             out.append(f)
     return out
+
+
+def written(s):
+    """The names that a statement outside the functions of a file gives a value to, or may change."""
+    if isinstance(s, ast.If) and isinstance(s.test, ast.Compare) and isinstance(s.test.left, ast.Name) and s.test.left.id == "__name__":
+        return set()  # what a file does when it is run, not when it is read
+    out = set()
+    for n in ast.walk(s):
+        if isinstance(n, ast.ClassDef):
+            out.add(n.name)
+        elif isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+            out.add(n.id)
+        elif isinstance(n, (ast.Subscript, ast.Attribute)) and (not isinstance(n.ctx, ast.Load) or isinstance(n, ast.Attribute)):
+            while isinstance(n, (ast.Subscript, ast.Attribute)):
+                n = n.value
+            if isinstance(n, ast.Name):
+                out.add(n.id)
+    return out - {"math", "itertools", "functools", "typing"}
 
 
 def plain(n):

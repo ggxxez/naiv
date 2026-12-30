@@ -15,7 +15,7 @@ class Wild:
 
     def __init__(self, r: random.Random):
         self.r, self.lines, self.count = r, [], 0
-        self.vars = {"a": [INT], "b": [INT], "x": [FLOAT], "w": [TEXT], "s": TEXT, "k": INT, "d": FLOAT, "n": INT}
+        self.vars = {"a": [INT], "b": [INT], "x": [FLOAT], "w": [TEXT], "p": [BOOL], "s": TEXT, "k": INT, "d": FLOAT, "n": INT}
         self.index = ["0", "-1"]  # expressions that are often a valid index
         self.locked = set()  # names that a loop is changing, so that reading them is mostly refused
         self.helpers = {}  # name -> (argument types, type)
@@ -70,6 +70,8 @@ class Wild:
             lambda: f"{e(deep - 1)} {self.pick('%', '//')} {self.pick('3', '7', 'k', '(k + 1)', '-4')}", lambda: f"abs({e(deep - 1)} - {e(deep - 1)})",
             lambda: f"{self.pick('min', 'max')}({e(deep - 1)}, {e(deep - 1)})", lambda: f"({e(deep - 1)} if {self.expr_bool(deep - 1)} else {e(deep - 1)})",
             lambda: f"({e(deep - 1)} {self.pick('or', 'and')} {e(deep - 1)})", lambda: f"({self.expr_bool(deep - 1)}) * {e(deep - 1)}", lambda: f"({e(deep - 1)})**2",
+            lambda: f"max([{e(deep - 1)}, {e(deep - 1)}, {self.leaf(INT)}])", lambda: f"g[{self.at()}][{self.pick('0', '-1', 'k')}]", lambda: f"len({self.items(INT)})",
+            lambda: f"sum(1 for row in g if row[0] {self.pick('<', '==')} {self.leaf(INT)})", lambda: f"sum(g[{self.at()}])",
             lambda: f"int({self.expr_bool(deep - 1)})", lambda: self.reduction(INT, deep), lambda: self.reduction(INT, deep), lambda: self.called(INT, deep))()
 
     def expr_float(self, deep):
@@ -97,12 +99,23 @@ class Wild:
         return self.pick(
             lambda: f"({e(deep - 1)} {self.pick('and', 'or')} {e(deep - 1)})", lambda: f"not ({e(deep - 1)})", lambda: f"{self.leaf(INT)} <= {self.leaf(INT)} < {self.leaf(INT)}",
             lambda: f"{self.expr_int(deep - 1)} {self.pick('in', 'not in')} {self.items(INT)}", lambda: f"{self.leaf(TEXT)} {self.pick('in', 'not in')} w", lambda: self.reduction(BOOL, deep),
+            lambda: f"{self.expr_int(deep - 1)} {self.pick('in', 'not in')} ({self.leaf(INT)}, {self.leaf(INT)})", lambda: f"{self.leaf(TEXT)} in ('ant', 'b')",
+            lambda: f"{self.pick('not a', 'not w', 'not b[1:] or a[0] > 1', 'a and b[0] == k')}", lambda: self.called(BOOL, deep), lambda: f"{self.pick('any', 'all', 'max', 'min')}(p)" if "p" in self.vars else "True",
+            lambda: f"sum(1 for z in s if z in 'ab') > {self.leaf(INT)}", lambda: self.window(deep),
             lambda: f"({e(deep - 1)}) {self.pick('==', '!=')} ({e(deep - 1)})", lambda: self.expr_int(deep - 1))()
 
     def items(self, t):
         """Something with items of a type."""
-        name = self.pick(*self.named([t]))
+        name = self.pick(*[n for n in self.named([t]) if n not in self.locked] or [{INT: "a", FLOAT: "x", TEXT: "w", BOOL: "p"}[t]])  # a loop over a list that it makes longer never ends
         return self.pick(name, name, name, f"{name}[{self.pick(*self.index)}:]", f"{name}[:{self.pick(*self.index)}]", f"{name}[{self.pick('1:', ':-1', '::-1', 'k:', '-2:', ':3')}]")
+
+    def window(self, deep):
+        """Brute force over stretches: a sum or a count over a[i:q] deep inside other loops."""
+        inner = self.pick("sum(a[i0:q0])", "sum(1 for t0 in range(i0, q0) if a[t0] == a[p0])", "sum(b[i0:q0 + 1])", "sum(1 for t0 in range(i0, q0) if a[t0] > 0)", "max(a[i0:q0 + 1], default=0)", "sum(a[:q0])", "sum(a[q0:j0])")
+        loop = self.pick("q0 in range(i0, j0)", "q0 in range(j0)", "q0 in range(n)", "q0 in range(3)")
+        inner = inner.replace("p0", self.pick("q0", "i0", "0"))
+        test = f"{self.pick('all', 'any')}({inner} {self.pick('>=', '<', '==')} {self.pick('0', '2', 'k')} for {loop})" if self.chance(0.6) else f"{self.pick('max', 'min')}(({inner} for {loop}), default=0) {self.pick('<', '==')} {self.pick('k', '3')}"
+        return f"sum(1 for i0 in range(n) for j0 in range({self.pick('i0, n', 'n', 'i0')}) if {test}) {self.pick('>', '==')} {self.leaf(INT)}"
 
     def header(self, deep=0):
         """(what follows `for`, the types of its names, which of them are positions)."""
@@ -110,7 +123,7 @@ class Wild:
         i, v = self.pick("i", "j", "q", "day") + (str(self.count) if self.chance(0.6) else ""), self.pick("v", "u", "item") + str(self.count)
         inner = [x for x in self.index if x not in ("0", "-1")]
         near = self.pick(*inner) if inner else "k"
-        form = self.r.randrange(12)
+        form = self.r.randrange(13)
         if form < 5:
             span = self.pick("n", "len(a)", "0, n", "1, n", f"{near} + 1, n", f"{near}", f"{near}, n", "n - 1, -1, -1", "0, n, 2", "1, n - 1", f"max(0, {near} - k), {near}", "n - 1", f"{near} - 1, -1, -1", f"{near}, min(n, {near} + 3)")
             return f"{i} in range({span})", {i: INT}, [i]
@@ -124,6 +137,10 @@ class Wild:
             return f"{v}, {v}b in zip({self.items(u)}, {self.pick(self.items(z), f'reversed({self.pick(*self.named([z]))})')})", {v: u, v + "b": z}, []
         if form == 9:
             return f"{v} in reversed({self.pick(*self.named([t]))})", {v: t}, []
+        if form == 12:
+            step = self.pick("2", "3", "4")
+            turn = self.pick(f"reversed(range({self.pick('0', '1')}, {self.pick('n', '9')}, {step}))", f"reversed(range({self.pick('n', '9')}, 0, -{step}))", f"range({self.pick('n', '9')}, 0, -{step})", f"range(1, n + 3, {step})")
+            return f"{v}, {i} in zip({self.items(t)}, {turn})", {i: INT, v: t}, [i]
         if form == 10:
             return f"{i}, {v} in enumerate({self.pick(f'reversed({self.pick(*self.named([t]))})', self.items(t))})", {i: INT, v: t}, [i]
         return f"{i} in reversed(range({self.pick('n', '1, n', '0, n, 3')}))", {i: INT}, [i]
@@ -174,22 +191,25 @@ class Wild:
         self.put(0, "LIMIT = 4")
         self.put(0, "RATE = 0.75")
         self.put(0, "t1 = 100")  # a name the function may also use for itself
+        self.put(0, "TABLE = [3, 1, 2]")
         if self.chance(0.3):
             self.helper()
+        if self.chance(0.3):
+            self.recipe()
         self.put(0, "")
         self.put(0, "")
-        self.put(0, "def f(a: list[int], b: list[int], x: list[float], w: list[str], s: str, k: int, d: float):")
+        self.put(0, "def f(a: list[int], b: list[int], x: list[float], w: list[str], s: str, k: int, d: float, p: list[bool], g: list[list[int]]):")
         self.put(1, "n = len(a)")
         if self.chance(0.2):
             self.nested()
         if self.chance(0.15):
             self.put(1, f"if {self.expr_bool(1)}:")
-            self.early = self.pick(INT, FLOAT, BOOL)
-            self.put(2, f"return {self.expr(self.early, 1)}")
+            self.early = self.pick(INT, FLOAT, BOOL, [INT], [FLOAT], (INT, INT), TEXT)
+            self.put(2, f"return {self.result(self.early)}")
         else:
             self.early = None
         for _ in range(self.r.randrange(1, 4)):
-            self.pick(self.plain, self.loop, self.loop, self.loop, self.make_list, self.branch)()
+            self.pick(self.plain, self.loop, self.loop, self.loop, self.make_list, self.branch, self.tricky, self.tricky)()
         self.finish()
         return "\n".join(self.lines) + "\n"
 
@@ -209,8 +229,44 @@ class Wild:
         self.vars, self.index = saved, index
         self.helpers["helper"] = [kind, INT], kind
 
+    def recipe(self):
+        """A function of the module that calls itself, changes a list, loops over names that the function uses too, or is called like one of Python's."""
+        text, name, args, kind = self.pick(
+            ("def digits(m):\n    return 0 if m == 0 else m % 10 + digits(m // 10)", "digits", [INT], INT),
+            ("def deep(m):\n    if m == 1:\n        return 2\n    return deep(m - 2) + m", "deep", [INT], INT),
+            ("def odd(m):\n    return False if m == 0 else not odd(m - 1)", "odd", [INT], BOOL),
+            ("def common(p, q):\n    return p if q == 0 else common(q, p % q)", "common", [INT, INT], INT),
+            ("def ways(m, q):\n    if q == 0 or q == m:\n        return 1\n    return ways(m - 1, q - 1) + ways(m - 1, q)", "ways", [INT, INT], INT),
+            ("def half(m):\n    return 0.5 if m <= 0 else half(m - 1) / 2 + m", "half", [INT], FLOAT),
+            ("def least(t):\n    t.sort()\n    return t[0]", "least", [[INT]], INT),
+            ("def bump(t):\n    for i in range(len(t)):\n        t[i] += 1\n    return len(t)", "bump", [[INT]], INT),
+            ("def set_first(t, v):\n    t[0] = v\n    return v", "set_first", [[INT], INT], INT),
+            ("def ones(m):\n    c = 0\n    for y in range(m):\n        c += 1\n    return c", "ones", [INT], INT),
+            ("def filled(v):\n    t = [0] * 3\n    for i in range(1, 3):\n        t[i] = t[i - 1] + v\n    return t[2]", "filled", [INT], INT),
+            ("def middle(v):\n    t = [0.5] * 3\n    for i in range(3):\n        t[i] += v\n    return t[1]", "middle", [INT], FLOAT),
+            ("def rate(i):\n    return TABLE[i % 3] * LIMIT", "rate", [INT], INT),
+            ("def max(p, q):\n    return p if abs(p) > abs(q) else q", "max", [INT, INT], INT),
+            ("def grade(m):\n    return 'ant' if m > 2 else 'b'", "grade", [INT], TEXT),
+            ("def first_big(t, v):\n    for i in range(len(t)):\n        if t[i] > v:\n            return i\n    return -1", "first_big", [[INT], INT], INT),
+            ("def pick(t, v):\n    for i, q in enumerate(t):\n        if q == v:\n            break\n    else_ = 0\n    for q in t:\n        if q < v:\n            return q\n    return else_", "pick", [[INT], INT], INT))
+        self.lines += ["", "", *text.split("\n")]
+        self.helpers[name] = args, kind
+
     def nested(self):
         """A function inside the function, sometimes one that calls itself."""
+        if self.chance(0.4):
+            text, name, args, kind = self.pick(
+                ("def walk(i, j):\n    if i == 0 or j == 0:\n        return 1\n    return walk(i - 1, j) + walk(i, j - 1)", "walk", [INT, INT], INT),
+                ("def fits(i, m):\n    if m == 0:\n        return True\n    if i == n:\n        return False\n    return fits(i + 1, m) or a[i] <= m and fits(i + 1, m - a[i])", "fits", [INT, INT], BOOL),
+                ("def down(i):\n    if i >= n:\n        return 0\n    return max(down(i + 1), a[i] + down(i + 2))", "down", [INT], INT),
+                ("def sum_to(m):\n    def add(q):\n        return m if q <= 0 else add(q - 1) + q\n    return add(3)", "sum_to", [INT], INT),
+                ("def far(m):\n    r = range(m, n)\n    def add(q):\n        return 0 if q <= 0 else add(q - 1) + len(r)\n    return add(2)", "far", [INT], INT),
+                ("def least_of(t):\n    return min(t) if t else 0", "least_of", [[INT]], INT),
+                ("def late(i):\n    return k + i", "late", [INT], INT),
+                ("def name(i):\n    return 'b' if i <= 0 else 'c' if i % 2 else name(i - 2)", "name", [INT], TEXT))
+            self.lines += ["    " + line for line in text.split("\n")]
+            self.helpers[name] = args, kind
+            return
         if self.chance(0.5):
             test = self.pick("m <= 0", "m == 0", "m < 1")
             step = self.pick("again(m - 1) + a[m - 1]", "max(again(m - 1), a[m - 1])", "max((again(p) + 1 for p in range(m) if a[p] < b[p]), default=0)", "again(m - 1) + again(m - 2)" if test != "m == 0" else "again(m - 1) + k",
@@ -220,6 +276,101 @@ class Wild:
         else:
             self.lines += ["    def gap(p, q):", f"        return {self.pick('abs(a[p] - b[q])', 'a[p] * a[q]', '(p - q) * k', 'a[p] if p < q else b[q]')}"]
             self.helpers["gap"] = [INT, INT], INT
+
+    def tricky(self):
+        """Shapes that are easy to get wrong: lists that change while they are read, ranges with a name, tables that read each other, and so on."""
+        r, e, i = self.r, self.expr, self.pick("i", "j", "q")
+        self.count += 1
+        t, u, c = f"t{self.count}", f"u{self.count}", f"c{self.count}"
+        kind = self.pick(INT, INT, FLOAT)
+        start = self.pick("0", "1", "k") if kind == INT else self.pick("0.0", "1.5")
+        size = self.pick("n", "n", "(n + 1)", "(n + k)", "3")
+        value = self.within({i: INT}, [i], lambda: e(kind, 1))
+        test = self.within({i: INT}, [i], lambda: self.expr_bool(1))
+        many = self.pick(f"-{self.pick('1', 'k', 'n')}, n", "k - 1, n", "1, n", "0, n", "n", f"{self.pick('n', '3')}, 0, -1", "0, n, 2", "k - 2, n")
+        shape = r.randrange(17)
+        lists, scalars = {}, {}
+        if shape == 0:
+            self.lines += [f"    {t} = [{start}] * {size}", f"    {c} = {start}", f"    for {i} in range({many}):", f"        {t}[{i}] {self.pick('=', '+=')} {value}", f"        {c} += {self.pick(value, f'{t}[{i}]')}"]
+            lists, scalars = {t: [kind]}, {c: kind}
+        elif shape == 1:
+            self.lines += [f"    {t} = [{start}] * {size}", f"    {u} = [{start}] * {self.pick('n', '(n + 1)', '(n + 2)')}", f"    for {i} in range({self.pick('1, n', '0, n', 'k, n')}):",
+                           f"        {t}[{i}] = {u}[{i} - {self.pick('1', '1', '2')}] + {value}", f"        {u}[{i}] {self.pick('=', '+=')} {t}[{self.pick(i, f'{i} - 1')}]"]
+            lists = {t: [kind], u: [kind]}
+        elif shape == 2:
+            first, more = e(self.pick(INT, FLOAT), 0), self.pick(f"/ {self.pick('2', '4')}", "* 2", f"+ {self.leaf(kind)}", "- 1")
+            self.lines += [f"    {t} = []", f"    for {i} in range(n):", f"        {t}.append({first} if {i} == 0 else {t}[{self.pick(f'{i} - 1', '-1', '0')}] {more})"]
+            lists = {t: [FLOAT]}
+        elif shape == 3:
+            read = self.pick(f"{c} += {t}[{i}]", f"if {t}[{i}] < 3:\n                {c} += 1", f"{c} = max({c}, {t}[{i}])")
+            pad = self.pick("        ", "            ", "            ")
+            self.lines += [f"    {t} = [{start}] * {size}", f"    {c} = {start}", f"    for {i} in range(n):", f"        for y{self.count} in range({self.pick('3', i, 'n')}):", f"            {t}[{i}] += {self.pick('1', value)}", *(pad + read).split("\n")]
+            lists, scalars = {t: [kind]}, {c: kind}
+        elif shape == 4:
+            over = self.pick(f"y{self.count} in {t}", f"m{self.count}, y{self.count} in enumerate({t})", f"m{self.count}, y{self.count} in zip(range(n), {t})", f"y{self.count} in reversed({t})")
+            self.lines += [f"    {t} = {self.pick('list(a)', 'sorted(b)', 'a[1:]')}", f"    {c} = 0", f"    for {over}:", f"        {t}[{self.pick('-1', '0', 'k')}] {self.pick('+=', '=')} {self.pick('1', f'y{self.count}', 'k')}", f"        {c} += y{self.count}"]
+            lists, scalars = {t: [INT]}, {c: INT}
+        elif shape == 5:
+            self.lines += [f"    {c} = 0", f"    for y{self.count} in {self.pick('a', 'b[1:]', 'range(n)')}:", f"        for {i} in range({self.pick('3', 'k', 'n')}):", f"            y{self.count} {self.pick('+=', '-=')} {self.pick(i, '1', 'k')}", f"        {c} += y{self.count}"]
+            scalars = {c: INT}
+        elif shape == 6:
+            self.lines += [f"    m{self.count} = {self.leaf(INT)}", f"    {u} = range({self.pick(f'm{self.count}', f'1, m{self.count} + n', 'n, 0, -2', '0, n, 3', self.called(INT, 1))})", f"    m{self.count} = {self.leaf(INT)}",
+                           f"    {c} = {self.pick(f'len({u})', f'sum({u})', f'sum(y * m{self.count} for y in {u})', f'sum(y * z for y, z in zip({u}, reversed({u})))', f'sum(y * z for y, z in enumerate({u}))')}"]
+            scalars = {c: INT, f"m{self.count}": INT}
+        elif shape == 7:
+            self.lines += [f"    {t} = [[{self.within({i: INT, 'z': INT}, [i, 'z'], lambda: e(INT, 1))} for z in range({self.pick(i, '0', '0', '0', '1')}, {self.pick('3', 'n', '2')})] for {i} in range({self.pick('n', '2', 'k')})]",
+                           f"    {c} = {self.pick(f'sum(sum(y) for y in {t})', f'sum(y[0] for y in {t})', f'len({t})', f'max((y[-1] for y in {t}), default=0)')}"]
+            scalars = {c: INT}
+        elif shape == 8:
+            change = self.pick(f"{t}.sort()", f"{t}[0] = {self.leaf(INT)}", f"{t} = {self.pick('sorted(b)', 'list(b)', 'b', 'b[1:]', '[]', '[1, 2]')}", f"for {i} in range(len({t})):\n            {t}[{i}] += 1", f"{t}.append(5)")
+            self.lines += [f"    {t} = {self.pick('list(a)', 'list(a)', 'a[1:]', '[0] * n')}", f"    if {self.expr_bool(1)}:", *("        " + change).split("\n")]
+            if self.chance(0.4):
+                self.lines += ["    else:", f"        {self.pick(f'{t}[-1] = 9', f'{t} = b', f'{t}.sort()', 'pass')}"]
+            if self.chance(0.5):
+                self.lines += [f"    {t}[{self.pick('0', '-1')}] = {self.leaf(INT)}"]
+            lists = {t: [INT]}
+        elif shape == 9:
+            flag = self.pick("True", "False")
+            self.lines += [f"    {c} = {self.pick('False', 'True', self.expr_bool(1))}"]
+            for over in (f"{i} in range(n)", f"{i} in range({self.pick('1, n', 'k', 'n - 1')})"):
+                self.lines += [f"    for {over}:", f"        if {test}:", f"            {c} = {flag}"]
+            scalars = {c: BOOL}
+        elif shape == 10:
+            self.lines += [f"    {c} = sum(1 for {i} in range(n) for y{self.count} in range(n) if " + " or ".join(f"a[{i}] == b[y{self.count}] + {q} and {self.pick(f'b[{i}] == a[y{self.count}]', f'{i} < y{self.count}', f'b[{i}] <= {q}')}" for q in range(r.randrange(2, 8))) + ")"]
+            scalars = {c: INT}
+        elif shape == 11:  # an early return protects what follows
+            self.lines += [f"    if {self.pick('n > 4', 'n < 2', 'k == 0', 'not b', 'not any(a)')}:"]
+            kinds = self.early or self.pick(INT, (INT, INT), [INT], [FLOAT])
+            self.early = kinds
+            self.lines += [f"        return {self.result(kinds)}", f"    {c} = {self.pick('a[1] + b[-1]', 'max(b)', 'a[n - 2] // k', 'min(q for q in b if q in a)')}"]
+            scalars = {c: INT}
+        elif shape == 12:  # the first hit
+            self.early = self.early or self.pick(INT, (INT, INT), TEXT, FLOAT)
+            y = f"y{self.count}"
+            found = self.within({i: INT, y: INT}, [i, y], lambda: (self.expr_bool(1), self.result(self.early)))
+            self.lines += [f"    for {i} in {self.pick('range(n)', 'range(n - 1, -1, -1)', 'range(1, n)')}:", f"        for {y} in range({self.pick(f'{i} + 1, n', f'{i}', 'n', f'{i}, -1, -1')}):", f"            if {found[0]}:", f"                return {found[1]}"]
+        elif shape == 13:
+            self.early = self.early or self.pick(INT, (INT, INT), BOOL)
+            tests = [self.within({i: INT}, [i], lambda: (self.expr_bool(1), self.result(self.early))) for _ in range(2)]
+            self.lines += [f"    for {i} in range(n):", f"        if {tests[0][0]}:", f"            return {tests[0][1]}", f"        {self.pick('if', 'elif')} {tests[1][0]}:", f"            {self.pick(f'return {tests[1][1]}', 'break', 'continue')}"]
+        elif shape == 14:
+            self.lines += [f"    k{self.count} = {self.leaf(INT)}", f"    def g{self.count}(z):", f"        return z * k{self.count} + {self.leaf(INT)}", f"    {c} = g{self.count}(2)", f"    k{self.count} = {self.leaf(INT)}", f"    {c} += g{self.count}({self.leaf(INT)})"]
+            scalars = {c: INT}
+        elif shape == 15:
+            self.lines += [f"    {t} = [{test} for {i} in range(n)]", self.pick(f"    {t}.sort()", f"    {t} = sorted({t})", f"    {t} = {t}[::-1]", f"    {c} = max({t}, default=False)"), f"    {c} = sum({t})"]
+            lists, scalars = {t: [BOOL]}, {c: INT}
+        else:
+            self.lines += [f"    {t} = {self.pick('list(a)', 'sorted(a)', '[1, 2, 3]')}", f"    {u} = {self.pick(t, f'list({t})')}", f"    def put{self.count}(v):", f"        {u}{self.pick('[0] = v', '.append(v)', '.sort()')}", "        return v + len(a)", f"    {c} = put{self.count}(4)"]
+            lists, scalars = {t: [INT], u: [INT]}, {c: INT}
+        self.vars |= lists | scalars
+
+    def result(self, kind):
+        """Something of this kind to return: a number, a text, a list or two numbers."""
+        if isinstance(kind, tuple):
+            return ", ".join(self.expr(x, 1) for x in kind)
+        if isinstance(kind, list):
+            return self.pick("[]", *self.named(kind) or ["[]"], f"[{self.expr(kind[0], 1)}]", f"[{self.expr(kind[0], 1)} for z in range(k)]")
+        return self.expr(kind, 1)
 
     def plain(self, pad=1):
         t = self.pick(INT, INT, FLOAT, BOOL, TEXT)
@@ -369,9 +520,9 @@ class Wild:
 
     def finish(self):
         if self.early:
-            self.put(1, f"return {self.expr(self.early, 2)}")
+            self.put(1, f"return {self.result(self.early)}")
             return
-        mine = [n for n in self.vars if n not in ("a", "b", "x", "w", "s", "k", "d", "n")]
+        mine = [n for n in self.vars if n not in ("a", "b", "x", "w", "s", "k", "d", "n", "p")]
         parts = [*mine[-4:], *(self.expr(self.pick(INT, FLOAT, BOOL, TEXT), 2) for _ in range(self.r.randrange(0 if mine else 1, 2)))]
         self.put(1, f"return {', '.join(parts)}")
 
@@ -388,7 +539,9 @@ def data(r: random.Random):
         if 0.04 < odd < 0.10 and r.random() < 0.25:
             return r.choice([float("inf"), float("-inf"), float("nan"), 1e308, -0.0, 5e-324])
         return r.choice([r.randrange(-top, top + 1) / 4, float(r.randrange(-top, top + 1)), r.uniform(-top, top)])
+    width = r.randrange(1, 4)
     x = [real() for _ in range(n)]
     if r.random() < 0.1:
         x = [r.randrange(-top, top) for _ in range(n)]  # whole numbers where floats are declared
-    return ([whole() for _ in range(n)], [whole() for _ in range(n)], x, [r.choice(["ant", "b", "c", "bee"]) for _ in range(n)], "".join(r.choice("abc") for _ in range(n)), r.randrange(0, 4), real())
+    return ([whole() for _ in range(n)], [whole() for _ in range(n)], x, [r.choice(["ant", "b", "c", "bee"]) for _ in range(n)], "".join(r.choice("abc") for _ in range(n)), r.randrange(0, 4), real(),
+            [r.random() < 0.5 for _ in range(n)], [[r.randrange(-2, 5) for _ in range(width)] for _ in range(r.randrange(0, 4))])

@@ -8,10 +8,11 @@ from __future__ import annotations
 import ast
 from collections import namedtuple
 
-from .core import FALSE, ONE, TRUE, ZERO, bound, conjuncts, constant, fold_and, free, neat, poly, rebuild, substitute, tidy, walk
+from .core import FALSE, ONE, TRUE, ZERO, bound, conjuncts, constant, fold_and, fold_or, free, neat, poly, rebuild, substitute, tables, tidy, walk
 
 Update = namedtuple("Update", "kind binders conditions value index node when")  # kind: sum, min, max, any, set, append
 
+INSTEAD = "a list of its own for each step of a loop is not possible: reduce the items directly, as in min(a[i:i + 2]) or sum(1 for x in a[:i] if x == d)"
 ORDER = "fill the table in order, each entry from earlier ones: for i in range(n): for j in range(i): t[i] = max(t[i], t[j] + 1)"
 
 
@@ -25,37 +26,93 @@ class Loop:
         self.stops = []  # the conditions under which each `break` is reached
 
 
+class Retype(Exception):
+    """A list that starts empty turns out to hold something else than whole numbers."""
+
+    def __init__(self, array, type_):
+        self.array, self.type = array, type_
+
+
+def said(key):
+    """What the program calls the name behind a key."""
+    return key.partition("@")[0]
+
+
 class Loops:
     """Mixed into the front end."""
 
     def for_statement(self, s, scope):
         """Run a loop outside any other loop: its results go into the scope. Returns a test and value if it can return."""
-        before = dict(scope)
-        self.overwritten = set()  # names that some inner loop uses for values of its own
+        mark, before, overwritten = self.mark(), dict(scope), self.overwritten
+        for _ in range(4):
+            self.overwritten = set()  # names that some inner loop uses for values of its own
+            try:
+                return self.whole_loop(s, scope, before)
+            except Retype as found:
+                self.back_to(mark)
+                scope.clear()
+                scope.update(before)
+                self.unit.arrays[found.array].type = found.type
+            finally:
+                self.overwritten = overwritten
+        self.fail(s, "a list that holds different types")
+
+    def whole_loop(self, s, scope, before):
         updates = self.collect(s, scope, True).updates
         back = updates.pop("return", None)
-        tables = self.settle_tables({n: u for n, u in updates.items() if before[n][0] == "array"}, before)
+        keys = {n: scope[n][1] for n in updates if before[n][0] == "array"}
+        done = self.settle_tables({keys[n]: updates[n] for n in keys}, {keys[n]: before[n] for n in keys})
 
         def final(found):
-            return [self.with_tables(u, tables) for u in found]
+            return [self.with_tables(u, done) for u in found]
         for n in scope.keys() & before.keys():
-            if scope[n] == ("busy", n) and n not in updates:  # the loop never gets to the line that changes it
+            if n[0] != "#" and scope[n][0] == "busy" and scope[n] != before[n] and n not in updates:  # the loop never gets to the line that changes it
                 scope[n] = ("gone", n) if n in self.overwritten else before[n]
-        scope.update({n: made for n, (made, _) in tables.items()})
         for name, found in updates.items():
-            if name not in tables:
-                scope[name] = self.settle_update(name, final(found), before[name])
-        if back:
-            back = final(back)
-            values = {u.value for u in back}
-            if len(values) != 1:
-                self.fail(s, "a loop that returns different values", "return True or False from the loop, or compute the value with min or max")
+            scope[name] = done[keys[name]][0] if name in keys else self.settle_update(name, final(found), before[name])
+        return self.leaves(final(back), s) if back else None
+
+    def leaves(self, back, node):
+        """(when a loop returns, what) for all the places where it does."""
+        values = {u.value for u in back}
+        if len(values) == 1 and self.scalar(back[0].value) and not free(back[0].value[0]) - self.scalars():
             out = None
             for u in back:
                 one = ("reduce", "any", u.binders, u.conditions, TRUE, None)
                 out = one if out is None else ("or", out, one)
-            return out, (values.pop()[0], "bool")
-        return None
+            return self.keep("test", (out, "bool"))[0], values.pop()
+        if len(back) > 1 and any(len(u.binders) != 1 for u in back):
+            self.fail(node, "a loop that returns different values in different places", "return from one place, or compute the value with min or max")
+        # The first step that returns, loop by loop from the outside in.
+        turn, test = {}, None
+        binders = back[0].binders
+        for k, (v, lo, hi) in enumerate(binders):
+            down = v.endswith("_down")
+            w = self.fresh(v.removesuffix("_down").rpartition("_")[0] or "i") + ("_down" if down else "")
+            if v in self.naturals:
+                self.naturals.add(w)
+            here = {**turn, v: ("var", w)}
+            if k + 1 < len(binders):
+                tests = (("reduce", "any", binders[k + 1:], back[0].conditions, TRUE, None),)
+            elif len(back) == 1:
+                tests = back[0].conditions
+            else:
+                tests = (fold_or([fold_and(u.conditions) for u in back]),)
+            tests = tuple(substitute(c, here) for c in tests)
+            self.unit.written |= {(w, c) for c in tests}
+            lo, hi = substitute(lo, turn), substitute(hi, turn)
+            first = ("reduce", "max" if down else "min", ((w, lo, hi),), tests, ("var", w), ("sub", lo, ONE) if down else hi)
+            turn[v] = self.keep("first", (first, "int"))[0]
+            test = test or (("le", lo, turn[v]) if down else ("lt", turn[v], hi))
+
+        def moved(x):
+            if x[0] == "tuple":
+                return "tuple", tuple(map(moved, x[1]))
+            return x if x[0] == "array" else (self.sized(neat(substitute(x[0], turn)), node), x[1])
+        out = moved(back[-1].value)
+        for u in reversed(back[:-1]):
+            out = self.either(neat(substitute(fold_and(u.conditions), turn)), moved(u.value), out, node)
+        return test, out
 
     def collect(self, s, scope, outermost=False):
         """What one `for` statement does to names from outside it. Afterwards the scope no longer knows what the loop has touched."""
@@ -64,12 +121,20 @@ class Loops:
         inner, binders, conditions = self.bind(ast.comprehension(s.target, s.iter, [], 0), dict(scope))
         changed = {n for x in ast.walk(ast.Module(s.body, [])) for n in self.targets(x)}
         loop = Loop(s, tuple(binders), {})
-        for name in changed & scope.keys():
+        mine = {n.id for n in ast.walk(s.target) if isinstance(n, ast.Name)}
+        loop.mine |= mine
+        seen = set().union(*map(tables, conditions), *((tables(x[0]) if self.scalar(x) else {x[1]}) for x in map(inner.get, mine) if x))
+        for name in sorted(changed & scope.keys()):
             loop.outside[name] = scope[name]
             if scope[name][0] == "array":
                 self.only_name(name, scope, s)
-                self.scope_before_loop[name] = scope[name][1]
-            scope[name] = ("busy", name) if scope[name][0] in ("array", "busy") or self.scalar(scope[name]) else ("gone", name)
+                if scope[name][1] in seen:
+                    self.fail(s, f"a loop over {name} that changes {name}", "loop over a copy, or over positions: for i in range(len(a))")
+            if scope[name][0] != "busy":
+                key = f"{name}@{self.fresh()}"  # another list of this name may be filled at the same time, in a function that the loop calls
+                if scope[name][0] == "array":
+                    self.before_loop[key] = scope[name][1]
+                scope[name] = ("busy", key) if scope[name][0] == "array" or self.scalar(scope[name]) else ("gone", name)
             if inner.get(name) == loop.outside[name]:
                 inner[name] = scope[name]
         # The loop variable keeps its last value in Python; so do the names set inside. Nothing may rely on that here.
@@ -157,17 +222,14 @@ class Loops:
                 loop.stops.append(tuple(conditions))
                 return None
             if isinstance(s, ast.Return):
-                v = self.expr(s.value, scope) if s.value else (None, None)
-                if v[0] not in (TRUE, FALSE):
-                    self.fail(s, "return of a value from inside a loop", "return True or False, or compute the value with min or max")
-                note("return", "any", v, s)
+                note("return", "any", self.returned(s.value, scope, s), s)
                 return None
             if isinstance(s, ast.If):
                 extreme = self.extreme_if(s, scope)
                 if extreme:
                     note(*extreme, s)
                     continue
-                test = self.truth(self.expr(s.test, scope), s)
+                test = self.holds(s.test, scope)
                 yes, no = conjuncts(test), conjuncts(("not", test))
                 last = loop.binders[-1][0]
                 self.unit.written |= {(last, c) for c in (*yes, *no)}
@@ -217,8 +279,16 @@ class Loops:
                 scope[name] = a
             elif a is not None and b is not None and self.scalar(a) and self.scalar(b) and ("text" in (a[1], b[1])) == (a[1] == b[1] == "text"):
                 scope[name] = self.shared(name, self.choose(test, a, b, node))
+            elif a is not None and b is not None and a[0] == b[0] == "array":
+                frozen = any(self.second_name(place, x) for place, x in ((one, a), (other, b)))
+                scope[name] = self.one_list(test, a, b, node, name, frozen) or ("gone", name)
             else:
                 scope[name] = ("gone", name)
+
+    def second_name(self, scope, x):
+        """Can a list be reached in some other way than by this one name?"""
+        array = self.unit.arrays[x[1]]
+        return array.kind == "input" or array.frozen or x[1] in self.foreign or sum(1 for n, y in scope.items() if n[0] != "#" and y[0] in ("array", "row") and y[1] == x[1]) > 1
 
     def assignment(self, s, scope, loop, note):
         outside, mine = loop.outside, loop.mine
@@ -246,7 +316,7 @@ class Loops:
             if isinstance(s, ast.AugAssign):
                 scope[name] = self.shared(name, self.expr(ast.copy_location(ast.BinOp(ast.copy_location(ast.Name(name, ast.Load()), s), s.op, s.value), s), scope))
             elif self.is_list(s.value, scope):
-                self.fail(s, f"the list {name} made inside a loop", "define it before the loop, or as a function")
+                self.fail(s, f"the list {name} made inside a loop", INSTEAD)
             else:
                 scope[name] = self.shared(name, self.expr(s.value, scope))
             mine.add(name)
@@ -266,10 +336,11 @@ class Loops:
         if isinstance(v, ast.BinOp) and isinstance(v.op, ast.Sub) and is_target(v.left):
             e, t = self.number(self.expr(v.right, scope), s)
             return note(name, "sum", (("fneg" if t == "float" else "neg", e), t), s, index)
-        if isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id in ("min", "max") and len(v.args) == 2 and any(map(is_target, v.args)):
+        if isinstance(v, ast.Call) and self.called(v, scope) in ("min", "max") and len(v.args) == 2 and not v.keywords and any(map(is_target, v.args)):
             if self.odd == 2 and not is_target(v.args[0]):
                 self.fail(s, "nan in the data, and a min or max whose first argument is the new value", f"write {v.func.id}({ast.unparse(target)}, ...)")
-            return note(name, v.func.id, self.number(self.expr(v.args[1] if is_target(v.args[0]) else v.args[0], scope), s), s, index)
+            value = self.expr(v.args[1] if is_target(v.args[0]) else v.args[0], scope)
+            return note(name, v.func.id, value if value[1] == "bool" else self.number(value, s), s, index)
         if isinstance(v, ast.Constant) and isinstance(v.value, bool) and index is None:
             return note(name, "any", (TRUE if v.value else FALSE, "bool"), s)
         if index is not None:
@@ -308,8 +379,10 @@ class Loops:
         kind = first.kind
         if kind == "any":
             values = {u.value[0] for u in found}
-            if len(values) > 1 or before[0] not in (TRUE, FALSE):
-                self.fail(first.node, f"{name} is set to different values", "set a flag to False before the loop and to True inside it")
+            if before[1] != "bool":
+                self.fail(first.node, f"{name} starts as something else than True or False", "set a flag to False before the loop and to True inside it")
+            if len(values) > 1:
+                self.fail(first.node, f"{name} is set to True in one place and to False in another", "set a flag to False before the loop and to True inside it")
             value = values.pop()
             out = before[0]
             for u in found:
@@ -318,9 +391,13 @@ class Loops:
                 out = out[1]
             return self.keep(name, (out, "bool")) if outermost else (out, "bool")
         out = self.number(before, first.node)
+        truths = before[1] == "bool" and all(u.value[1] == "bool" for u in found)
         for u in found:
+            u = u._replace(value=self.number(u.value, u.node))
             e, t = u.value
-            if kind == "sum":
+            if kind == "sum" and t == "float":
+                out = ("reduce", "sum", u.binders, u.conditions, e, out[0] if out[1] == "float" else ("float_", out[0])), t  # added to what was there, one by one
+            elif kind == "sum":
                 out = self.arithmetic("add", out, (("reduce", "sum", u.binders, u.conditions, e, None), t), u.node)
             else:
                 start, new, t2 = self.pair(out, u.value, u.node, exact=True)
@@ -330,9 +407,10 @@ class Loops:
                 tests = (*u.conditions, ("feq", new, new)) if self.odd == 2 and t2 == "float" else u.conditions
                 best = ("reduce", kind, u.binders, tests, new, start)
                 out = (("f" if t2 == "float" else "") + kind + "2", start, best), t2
+        out = (("ne", out[0], ZERO), "bool") if truths and kind != "sum" else out
         return self.keep(name, out) if outermost else out
 
-    def with_tables(self, u, tables, leave=()):
+    def with_tables(self, u, done, leave=()):
         """An update in which entries of tables filled by the same loop are read from the finished tables."""
         def turn(e, ranges):
             if e[0] == "reduce":
@@ -348,14 +426,14 @@ class Loops:
             at = turn(e[2], ranges)
             if name in leave:
                 return e[0], e[1], at
-            made, ready = tables.get(name, (None, None))
+            made, ready = done.get(name, (None, None))
             if made is None or ready is None:
-                self.fail(u.node, f"{name} is read while the loop is still filling it", ORDER)
-            array, (v, last) = self.unit.arrays[made[1]], ready
+                self.fail(u.node, f"{said(name)} is read while the loop is still filling it", ORDER)
+            array, (v, last, inner) = self.unit.arrays[made[1]], ready
             got = ("get", array.name, at)
             if at == ("var", v):
-                if when < last:
-                    self.fail(u.node, f"{name} is read before its entry is final", ORDER)
+                if when < last or len(u.binders) > 1 and u.binders[1][0] in inner:  # an inner loop is still changing it
+                    self.fail(u.node, f"{said(name)} is read before its entry is final", ORDER)
                 return got
             gap, least = bound(tidy(("sub", at, ("var", v))), ranges, True), bound(at, ranges, False)
             tests = []
@@ -376,7 +454,8 @@ class Loops:
         return u._replace(binders=tuple(binders), conditions=conditions, value=(turn(u.value[0], ranges), u.value[1]), index=u.index and turn(u.index, ranges))
 
     def settle_tables(self, updates, before):
-        """Lists changed by one loop: name -> (the new list, (loop variable, when an entry is final) if later steps may read it)."""
+        """Lists changed by one loop: key -> (the new list, (loop variable, when an entry is final, the inner loops that change it) if later
+        steps may read it)."""
         done, left = {}, dict(updates)
 
         def reads(found):
@@ -394,8 +473,9 @@ class Loops:
                 del left[n]
         return done
 
-    def settle_list(self, name, found, before):
-        old = self.unit.arrays[before[1]]
+    def settle_list(self, key, found, before):
+        old, name = self.unit.arrays[before[1]], said(key)
+        found = [w._replace(value=self.number(w.value, w.node)) if w.value[1] == "bool" and w.kind in ("min", "max") else w for w in found]
         u = found[0]
         if len(old.sizes) != 1:
             self.fail(u.node, f"{name} has two dimensions")
@@ -412,9 +492,9 @@ class Loops:
                 return ("array", self.collected(self.fresh(name), u.binders, u.conditions, u.value, name, u.node)), None
             if not reads and empty:
                 return self.new_list(name, v, lo, hi, u.value, u.node), None
-            return self.append(name, u, old), None
+            return self.append(key, u, old), None
         if reads or "set" in kinds or len(kinds) > 1:
-            return self.fill([name], {name: found}, {name: before})[name]
+            return self.fill([key], {key: found}, {key: before})[key]
         k = self.fresh("at")
         me = ("var", k)
         out = self.start_of(old, me)
@@ -423,9 +503,11 @@ class Loops:
             if t == "int" and old.type == "float":
                 e, t = ("float_" if w.kind == "sum" else "exact", e), "float"
             if t != old.type:
-                self.fail(w.node, f"{name} mixes whole numbers and floats", "start it with [0.0] * n if it holds floats")
+                self.fail(w.node, f"{name} mixes values of different types", "start it with [0.0] * n if it holds floats")
             hit = (*w.conditions, ("eq", self.wrapped(w.index, old.sizes[0]), me))
-            if w.kind == "sum":
+            if w.kind == "sum" and t == "float":
+                out = ("reduce", "sum", w.binders, hit, e, out[0]), t
+            elif w.kind == "sum":
                 out = self.arithmetic("add", out, (("reduce", "sum", w.binders, hit, e, None), t), w.node)
             else:
                 tests = (*hit, ("feq", e, e)) if self.odd == 2 and t == "float" else hit
@@ -433,8 +515,13 @@ class Loops:
         self.naturals.add(k)
         made = self.add_list(name, k, old.sizes[0], out, u.node)
         self.unit.arrays[made[1]].loops = max(len(w.binders) for w in found)
-        same = all(w.binders[0] == (v, lo, hi) and w.index == ("var", v) for w in found) and not v.endswith("_down")
-        return made, (v, max(w.when for w in found)) if same else None
+        same = all(w.binders[0] == (v, lo, hi) and w.index == ("var", v) for w in found) and not v.endswith("_down") and self.natural(lo)
+        return made, (v, max(w.when for w in found), self.inner_loops(found)) if same else None
+
+    @staticmethod
+    def inner_loops(found):
+        """The loops right inside the outermost one in which updates happen."""
+        return {w.binders[1][0] for w in found if len(w.binders) > 1}
 
     def start_of(self, old, at):
         """An entry of a list as it was before the loop."""
@@ -451,24 +538,28 @@ class Loops:
         if any(x[0] == "busy_get" for y in (lo, hi) for x in walk(y)):
             self.fail(first.node, "a loop whose length depends on the table it fills", ORDER)
         olds = [self.unit.arrays[before[n][1]] for n in names]
-        t, size = olds[0].type, olds[0].sizes[0]
+        t, size = olds[0].type, {n: old.sizes[0] for n, old in zip(names, olds)}
+        updates = {n: [w._replace(value=self.number(w.value, w.node)) if w.value[1] == "bool" and w.kind in ("min", "max") else w for w in updates[n]] for n in names}
+        inside = {n: self.inner_loops(updates[n]) for n in names}
+        if constant(poly(lo)) is not None and constant(poly(lo)) < 0:
+            self.fail(first.node, f"{said(names[0])} is filled from a negative index on", ORDER)
         for n, old in zip(names, olds):
             if len(old.sizes) != 1:
-                self.fail(first.node, f"{n} has two dimensions")
+                self.fail(first.node, f"{said(n)} has two dimensions")
             if old.type != t:
-                self.fail(first.node, f"{', '.join(names)} read each other but hold different types")
+                self.fail(first.node, f"{', '.join(map(said, names))} read each other but hold different types")
             if len({w.kind for w in updates[n]}) > 1 and any(w.index != ("var", v) for w in updates[n]):
-                self.fail(first.node, f"{n} is changed in more than one way", "give each kind of change a list of its own")
+                self.fail(first.node, f"{said(n)} is changed in more than one way", "give each kind of change a list of its own")
             for w in updates[n]:
                 if w.binders[0] != (v, lo, hi) or w.index != ("var", v) or v.endswith("_down"):
-                    self.fail(w.node, f"{n} is filled in an order that naiv does not follow", ORDER)
+                    self.fail(w.node, f"{said(n)} is filled in an order that naiv does not follow", ORDER)
             inner = {}
             for w in updates[n]:
                 for b in w.binders[1:]:
                     inner.setdefault(b[0], set()).add(w.kind)
             if any(len(kinds) > 1 for kinds in inner.values()):
-                self.fail(first.node, f"{n} is changed in more than one way in one inner loop", "give each kind of change a loop of its own")
-        table, k, which = self.fresh(names[0]), self.fresh("at"), self.fresh("table")
+                self.fail(first.node, f"{said(n)} is changed in more than one way in one inner loop", "give each kind of change a loop of its own")
+        table, k, which = self.fresh(said(names[0])), self.fresh("at"), self.fresh("table")
         final = {n: max(w.when for w in updates[n]) for n in names}
         values = {n: [(0, self.start_of(old, ("var", v))[0])] for n, old in zip(names, olds)}  # an entry after each change made to it in its step
 
@@ -488,21 +579,21 @@ class Loops:
                 return rebuild(e, lambda x: turn(x, ranges, node, alone))
             (n, when), at = e[1], turn(e[2], ranges, node, alone)
             if n not in names:
-                self.fail(node, f"{n} is read while the loop is still filling it", ORDER)
+                self.fail(node, f"{said(n)} is read while the loop is still filling it", ORDER)
             if at == ("var", v):  # this step's own entry, as it is at that moment
-                if when > final[n] and n != name:
+                if when > final[n] and n != name and not (len(w.binders) > 1 and w.binders[1][0] in inside[n]):
                     return call(n, at)
                 if n != name or not alone:
-                    self.fail(node, f"{n} is read where it may not be final yet", ORDER)
-                return [x for w, x in values[n] if w < when][-1]
+                    self.fail(node, f"{said(n)} is read where it may not be final yet", ORDER)
+                return [x for made, x in values[n] if made < when][-1]
             gap, least = bound(tidy(("sub", at, ("var", v))), ranges, True), bound(at, ranges, False)
             c = constant(poly(gap)) if gap is not None else None
             if c is None or c >= 0:
-                self.fail(node, f"{n} is read where it may not be final yet", ORDER)
+                self.fail(node, f"{said(n)} is read where it may not be final yet", ORDER)
             if least is not None and self.natural(least):
                 return call(n, at)
             # A negative index counts from the end, where the entries still are as they were before the loop.
-            end = tidy(("add", at, size))
+            end = tidy(("add", at, size[n]))
             return ("if", ("le", ZERO, at), call(n, at), ("if", ("lt", ("var", v), end), self.start_of(olds[names.index(n)], end)[0], ("stop",)))
         bodies = []
         for name in names:
@@ -516,16 +607,19 @@ class Loops:
                 if s == "int" and t == "float":
                     value, s = ("float_" if w.kind == "sum" else "exact", value), t
                 if s != t:
-                    self.fail(w.node, f"{name} mixes whole numbers and floats", "start it with [0.0] * n if it holds floats")
+                    self.fail(w.node, f"{said(name)} mixes values of different types", "start it with [0.0] * n if it holds floats")
                 tests = [turn(c, ranges, w.node, alone) for c in w.conditions]
                 value, out = turn(value, ranges, w.node, alone), values[name][-1][1]
                 plus = ("f" if t == "float" else "") + ("add" if w.kind == "sum" else w.kind + "2")
                 if not alone:
                     if w.kind == "set":
-                        self.fail(w.node, f"{name} is overwritten in an inner loop", ORDER)
+                        self.fail(w.node, f"{said(name)} is overwritten in an inner loop", ORDER)
                     if self.odd == 2 and t == "float" and w.kind != "sum":
                         tests.append(("feq", value, value))
-                    new = (plus, out, ("reduce", w.kind, tuple(inner), tuple(tests), value, None if w.kind == "sum" else out))
+                    if w.kind == "sum" and t == "float":
+                        new = ("reduce", "sum", tuple(inner), tuple(tests), value, out)
+                    else:
+                        new = (plus, out, ("reduce", w.kind, tuple(inner), tuple(tests), value, None if w.kind == "sum" else out))
                 else:
                     new = value if w.kind == "set" else (plus, out, value)
                     for c in reversed(tests):
@@ -538,28 +632,33 @@ class Loops:
             body, start = ("if", one, bodies[n], body), ("if", one, self.start_of(olds[n], ("var", k))[0], start)
         from .front import Array
         body = ("if", ("and", ("le", lo, ("var", k)), ("lt", ("var", k), hi)), substitute(body, {v: ("var", k)}), start)
-        made = Array(table, t, [], "function", (k,) if len(names) == 1 else (k, which), body, shown=names[0], line=first.node.lineno)
+        if not self.natural(lo):
+            body = ("if", ("le", ZERO, lo), body, ("stop",))
+        made = Array(table, t, [], "function", (k,) if len(names) == 1 else (k, which), body, shown=said(names[0]), line=first.node.lineno)
         if free(body) - {k, which} - self.scalars():
-            self.fail(first.node, f"{names[0]} is built inside another loop", "give it a function of its own")
+            self.fail(first.node, f"{said(names[0])} is built inside another loop", INSTEAD)
+        self.settled(first.node, body)
         self.unit.arrays[table] = made
         self.unit.steps.append(made)
         out = {}
         for n in names:
             i = self.fresh("i")
-            out[n] = self.add_list(n, i, size, (call(n, ("var", i)), t), first.node), (v, final[n])
+            out[n] = self.add_list(said(n), i, size[n], (call(n, ("var", i)), t), first.node), (v, final[n], inside[n])
         return out
 
-    def append(self, name, u, old):
+    def append(self, key, u, old):
         """out.append(...) to a list that is not empty, or with entries computed from earlier ones."""
-        (v, lo, hi), (value, t) = u.binders[0], u.value
+        (v, lo, hi), (value, t), name = u.binders[0], u.value, said(key)
         if v.endswith("_down"):
             self.fail(u.node, "append in a loop that runs backwards, to a list that is read or not empty")
         length = old.sizes[0]
         empty = constant(poly(length)) == 0
         if t == "int" and old.type == "float":
             value, t = ("exact", value), "float"
+        if t != old.type and empty and any(x[0] == "busy_get" for x in walk(value)):
+            raise Retype(old.name, t)
         if t != old.type and not empty:
-            self.fail(u.node, f"{name} mixes whole numbers and floats", "start it with [0.0] if it holds floats")
+            self.fail(u.node, f"{name} mixes values of different types", "start it with [0.0] if it holds floats")
         table, k = self.fresh(name), self.fresh("at")
         me = ("var", k)  # the length of the list just before this append
 
@@ -568,8 +667,8 @@ class Loops:
                 return rebuild(e, turn)
             at = turn(e[2])
             c = constant(poly(at))
-            if e[1][0] != name:
-                self.fail(u.node, f"{e[1][0]} is read while the loop is still filling it", ORDER)
+            if e[1][0] != key:
+                self.fail(u.node, f"{said(e[1][0])} is read while the loop is still filling it", ORDER)
             if c is not None and c < 0:
                 at = tidy(("add", me, at))
                 return ("if", ("le", ZERO, at), ("call", table, at), ("stop",))
@@ -584,7 +683,7 @@ class Loops:
         self.naturals.add(k)
         made = Array(table, t, [], "function", (k,), body, shown=name, line=u.node.lineno)
         if free(body) - {k} - self.scalars():
-            self.fail(u.node, f"{name} is built inside another loop", "give it a function of its own")
+            self.fail(u.node, f"{name} is built inside another loop", INSTEAD)
         self.unit.arrays[table] = made
         self.unit.steps.append(made)
         i = self.fresh("i")
@@ -599,7 +698,8 @@ class Loops:
         from .front import Array
         made = Array(self.fresh(name), value[1], [size], "list", (v,), value[0], (ZERO,), name, node.lineno)
         if (free(value[0]) | free(size)) - {v} - self.scalars():
-            self.fail(node, f"{name} is built inside another loop", "give it a function of its own")
+            self.fail(node, f"{name} is built inside another loop", INSTEAD)
+        self.settled(node, value[0], size)
         self.unit.arrays[made.name] = made
         self.unit.steps.append(made)
         return "array", made.name

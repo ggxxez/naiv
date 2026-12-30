@@ -235,5 +235,5 @@ def test_loading_files(tmp_path):
     f, = load(file)
     assert f([4, 3]) == 0 and f([]) == 10**15 - 3
     file.write_text("X = open('x')\ndef f(a: list[int]):\n    return a[X]\n")
-    with pytest.raises(NaivError, match="unknown name X"):
+    with pytest.raises(NaivError, match=r"the value of X \(line 1\)"):
         load(file)[0]([1])
