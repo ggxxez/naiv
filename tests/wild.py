@@ -288,7 +288,7 @@ class Wild:
         value = self.within({i: INT}, [i], lambda: e(kind, 1))
         test = self.within({i: INT}, [i], lambda: self.expr_bool(1))
         many = self.pick(f"-{self.pick('1', 'k', 'n')}, n", "k - 1, n", "1, n", "0, n", "n", f"{self.pick('n', '3')}, 0, -1", "0, n, 2", "k - 2, n")
-        shape = r.randrange(38)
+        shape = r.randrange(48)
         lists, scalars = {}, {}
         if shape == 0:
             self.lines += [f"    {t} = [{start}] * {size}", f"    {c} = {start}", f"    for {i} in range({many}):", f"        {t}[{i}] {self.pick('=', '+=')} {value}", f"        {c} += {self.pick(value, f'{t}[{i}]')}"]
@@ -482,6 +482,104 @@ class Wild:
                            f"    {c} = sum({self.pick(m, f'{u}[{y}]', f'{m} - {u}[{i}]', f'b[{y}] + {m}')} for {i} in range({self.pick('n', '1, n', 'k')}) for {y} in range({self.pick('n', i, '1, n')}) if {self.pick(f'a[{y}] < a[{i}]', f'{u}[{y}] == b[{i}]', f'k > 1 and a[{y}] > a[{i}]', f'{m} > {i}')} and {self.pick(f'b[{y}] > 1', f'{u}[{i}] > {u}[{y}]', f'{m} % 3 != {y}', f'k < {m}')})",
                            f"    {t} = [{u}[{i}] if {self.pick(f'a[{i}] > 2', 'k > 2', f'{m} > {i}')} else {m} for {i} in range({self.pick('n', 'k')})]"]
             lists, scalars = {t: [INT], u: [INT]}, {c: INT}
+        elif shape in (38, 39):  # a table that loops around one another change here and there
+            y, u_, kind2 = f"y{self.count}", f"u{self.count}", self.pick(INT, INT, FLOAT)
+            inner = self.pick("n", i, f"{i} + 1, n", f"max(0, {i} - k), {i}", f"{i}, min(n, {i} + 3)", f"a[{i}] % 5", f"b[{i}], b[{i}] + 3", "1, k + 2", f"0, n, {r.randrange(2, 4)}")
+            places = [i, y, f"{i} + {y}", f"{i} * {y}", f"abs(a[{i}] - b[{y} % n])", f"a[{i}] % 7", f"(a[{i}] + {y}) % 7", f"a[{y} % n] * {i} % 5", f"{i} - {y}", f"a[{i}]", f"b[{y} % n] % 6", f"{y} * k + {i}"]
+            tests = [f"a[{i}] {self.pick('<', '==', '>')} b[{y} % n]", f"b[{i}] > 1", f"{y} != {i}", "k > 1", f"({i} + {y}) % 3 == 1", f"a[{y} % n] > 0", f"x[{i}] > x[{y} % n]", f"sum(a[:{i}]) > {y}"]
+            amounts = ["1", "1", f"a[{i}]", f"b[{y} % n] * a[{i}]", f"{i} - {y}", f"{y}", "k", f"min((z for z in a if z > {y}), default=0)", f"max((z for z in b if z < {i}), default={y})"] if kind2 == INT else ["0.5", f"x[{i}]", f"x[{y} % n] * x[{i}]", f"x[{y} % n] - 0.1", f"a[{i}]"]
+            self.lines += [f"    {t} = {self.pick('[0]' if kind2 == INT else '[0.0]', '[3]' if kind2 == INT else '[1.5]')} * {self.pick('60', '9', '(n * n + 7)', '(min(max(a, default=0), 60) + n + 1)')}", f"    for {i} in range({self.pick('n', 'n', '1, n', 'k', 'n - 1, -1, -1')}):"]
+            if self.chance(0.3):
+                self.lines += [f"        {u_} = {self.pick(f'a[{i}] * 2', f'{i} % 3', f'sum(b[:{i}])')}"]
+                places, amounts = [*places, f"{u_} % 6", u_], [*amounts, u_]
+            if self.chance(0.25):
+                self.lines += [f"        if {self.pick(f'a[{i}] < 0', f'{i} == 4', test)}:", f"            {self.pick('continue', 'break')}"]
+            self.lines += [f"        for {y} in range({inner}):"]
+            how = self.pick("+=", "+=", "+=", "-=", "max", "min")
+            tested = False
+            for _ in range(self.pick(1, 1, 2)):
+                place, amount = self.pick(*places), self.pick(*amounts)
+                word, tested = self.pick("if", "elif") if tested else "if", self.chance(0.6)
+                if tested:
+                    self.lines += [f"            {word} {self.pick(*tests)}{self.pick('', '', f' and {self.pick(*tests)}')}:"]
+                self.lines += [("                " if tested else "            ") + (f"{t}[{place}] {how} {amount}" if how in ("+=", "-=") else f"{t}[{place}] = {how}({t}[{place}], {amount})")]
+            if self.chance(0.4):
+                self.lines += [f"    for {i} in {self.pick('a', 'b', 'range(n)')}:", f"        {t}[{i}] {self.pick('+=', '-=')} {'1' if kind2 == INT else '0.25'}"]
+            self.lines += [f"    {c} = {self.pick(f'max({t})', f'sum({t})', f'sum(1 for z in {t} if z == 1)', f'min({t})', f'{t}[k]')}"]
+            lists, scalars = {t: [kind2]}, {c: kind2 if "1 for" not in self.lines[-1] else INT}
+        elif shape == 40:  # how many different ones there are among things that change with a loop
+            y, of = f"y{self.count}", self.pick(f"y{self.count} * {i} % 7", f"y{self.count} // ({i} + 1)", f"(y{self.count} + {i}) // 3", f"min(y{self.count}, {i})", f"y{self.count} > {i}", f"y{self.count}", f"sum(1 for z in b if z < y{self.count})", f"a[y{self.count} % n] + {i}")
+            if self.chance(0.3):
+                of = self.pick(f"x[{i}] * y{self.count}", f"x[y{self.count} % n] * {i}", f"-0.0 * y{self.count}", f"x[{i}] / (y{self.count} * y{self.count} + 1)")
+            of = f"{of} for {y} in {self.pick('a', 'b', 'range(n)', f'a[:{i}]', f'range({i}, n)', 'range(0, 20, 3)')}{self.pick('', '', f' if {y} > {i}', f' if {y} % 2 == {i} % 2', f' if {y} > sum(1 for z in a if z > {y})')}"
+            self.lines += [f"    {t} = [len({self.pick(f'set({of})', f'{{{of}}}', f'set([{of}])')}) for {i} in range({self.pick('n', '1, n', 'k + 1')})]",
+                           self.pick(f"    {c} = sum({self.pick('1', i, f'a[{i}]')} for {i} in range(n) if not any(a[{y}] == a[{i}]{self.pick('', f' and b[{y}] == b[{i}]')} for {y} in range({i})))", f"    {c} = len(set(x)) + len(set(a[k:]))")]
+            lists, scalars = {t: [INT]}, {c: INT}
+        elif shape == 41:  # ranges with a step
+            y, step = f"y{self.count}", self.pick("2", "3", "7", "-1", "-2", "-5", "1000")
+            ends = self.pick("k, n", "0, n", f"0, {self.pick('20', '10**6')}", "-3, 12") if step[0] != "-" else self.pick("n, k", "n - 1, -1", f"{self.pick('20', '9000')}, 0", "12, -3")
+            opening, closing = self.pick(("sum(", ")"), ("max((", "), default=0)"))
+            over = self.pick(f"range({ends}, {step})", f"range({ends}, {step})", f"reversed(range({ends}, {step}))")
+            self.lines += [f"    {t} = [{self.pick(i, f'{i} * k', f'a[{i} % n]')} for {i} in {over}{self.pick('', f' if {i} % 5 != 1', f' if a[{i} % n] > 0')}][:50]",
+                           f"    {c} = {opening}{self.pick(y, f'a[{y} % n]', '1')} for {i} in range({self.pick('n', '3')}) for {y} in range({self.pick(i, '0', f'n - {i}', f'a[{i} % n]')}, {self.pick('n + 9', f'{i} + 40', '30')}, {self.pick('2', '5', '11')}){self.pick('', f' if {y} > {i}', f' if a[{y} % n] == {i}')}{closing}"]
+            if self.chance(0.4):
+                self.lines += [f"    for {i}, {y} in {self.pick(f'enumerate(range({ends}, {step}))', f'zip(range({ends}, {step}), a)')}:", f"        if {self.pick(f'{y} > 6', f'{i} > {y}', test)}:", f"            {self.pick('break', f'{c} += {y}', f'{c} -= {i}')}", f"        {c} += 1"]
+            lists, scalars = {t: [INT]}, {c: INT}
+        elif shape == 42:  # a loop in which only one step can do anything
+            y, one = f"y{self.count}", self.pick(f"a[{i}]", f"b[{i}] - {i}", "k", f"n // ({i} + 1)", f"10 // a[{i}]", f"sum(a[:{i}])", f"a[{i} + 1]", f"a[a[{i}]]")
+            span = self.pick("n", "k, n", "0, 30, 4", f"{i}, n", "9, -4, -1", "20, 0, -3", f"a[{i}], b[{i}]", "0")
+            tests = [*r.sample([f"a[{y} % n] > 1", f"{y} > 0", f"9 // {y} > 1", f"b[{i}] > 2", f"a[{y}] == b[{i}]"], self.pick(0, 0, 1, 2)), self.pick(f"{y} == {one}", f"{y} == {one}", f"{one} == {y}")]
+            self.lines += [f"    {c} = sum({self.pick('1', y, f'a[{y} % n] + {i}')} for {i} in range(n) for {y} in range({span}) if {' and '.join(tests)})",
+                           f"    {t} = [{self.pick('1', i)} if {one} {self.pick('in', 'in', 'not in')} range({span}) else 0 for {i} in range(n)]",
+                           f"    def g{self.count}(m):", f"        return 1 + g{self.count}(m // 2) if m in range({self.pick('2', '1', 'k + 1')}, {self.pick('99', 'n * 9', '10**9')}{self.pick('', '', ', 2')}) else {self.pick('0', 'm')}",
+                           f"    {c} += g{self.count}({self.pick('n', 'k * 7', 'sum(a)', '4096')})", f"    for {i} in range({self.pick('n', 'k')}):", f"        for {y} in range({self.pick('n', '12', f'{i}, 9')}):", f"            if {' and '.join(tests)}:", f"                {self.pick(f'{c} += {y}', f'{c} += {i}', f'{c} += 1', f'{c} -= a[{y} % n]')}", *(["                break"] if self.chance(0.4) else [])]
+            lists, scalars = {t: [INT]}, {c: INT}
+        elif shape == 43:  # tests on what is known before the loops, which may not run at all
+            y, m = f"y{self.count}", f"m{self.count}"
+            of = self.pick("b", f"range({i})", "range(k)", "range(1, n)", "a[1:]", f"range(b[{i}])")
+            tests = [f"{m} > 2", f"a[{i}] > {m}", f"{y} < {m}", f"a[{i}] < {y}", f"b[{i}] == {m}", "k > 1", f"{t}[{i}] > 0", f"mid{self.count}(b) > {i}"]
+            self.lines += [f"    def mid{self.count}(z):", "        low = sum(z) // len(z)", "        return low", f"    {m} = {self.pick('max(a)', 'sum(a) // n', 'len([z for z in b if z > 0])', '12 // k', f'mid{self.count}(b)')}", f"    {t} = [{self.pick('6 // z', 'z + 1', 'max(b) - z')} for z in a]",
+                           f"    {c} = {self.pick('sum', 'any', 'sum')}({self.pick('1', f'{y} * a[{i}]')} for {i} in range({self.pick('n', 'k')}) for {y} in {of} if {' and '.join(r.sample(tests, self.pick(1, 2, 2)))})"]
+            lists, scalars = {t: [INT]}, {c: BOOL if " any(" in self.lines[-1] else INT}
+        elif shape == 44:  # names that short loops make from one another
+            y, names = f"y{self.count}", [f"{v}{self.count}" for v in ("e", "h", "o")]
+            before = f"a[{i}]"
+            self.lines += [f"    {c} = 0", f"    for {i} in range(n):"]
+            for v in names[:self.pick(1, 2, 3, 3)]:
+                self.lines += [f"        {v} = {self.pick(f'sum(TABLE[q] * {before} % 10 for q in range(3))', f'sum(1 for q in range({r.randrange(2, 12)}) if ({before} + q) % 3 == 1)', f'max(q * {before} % 7 for q in range(9))', f'min(TABLE[({before} + q) % 3] for q in range(4))')}"]
+                before = v
+            self.lines += [f"        for {y} in {self.pick('a', 'range(n)', 'b')}:", f"            if {self.pick(f'{y} * {before} % 5 == 2', f'{y} > {before}', f'{y} == {before}')}:", f"                {c} += {self.pick('1', before, y)}"]
+            scalars = {c: INT}
+        elif shape == 45:  # loops that change a table whose place only the outer one knows, by what an inner one finds
+            y, word = f"y{self.count}", self.pick("+=", "+=", "max", "min")
+            place, value2 = self.pick(f"a[{i}]", f"a[{i}] % 5", f"9 // a[{i}]", f"{i} // 2", f"b[a[{i}]]"), self.pick("1", f"a[{y}]", f"{y}", f"a[{y}] * b[{i}]", f"{y} - {i}", f"{self.pick('min', 'max')}((z for z in b if z > a[{y}]), default={self.pick('0', '2', y)})", f"sum(z for z in a if z < {y})")
+            tests = self.pick(f"a[{y}] < a[{i}]", f"a[{y}] == a[{i}]", f"b[{y}] > {i}", f"b[{i}] > 0 and a[{y}] < b[{i}]", f"a[{y}] - a[{i}] in (1, 2)")
+            self.lines += [f"    {t} = [{self.pick('0', '0', '-4', '7')}] * {self.pick('10', '(min(max(a, default=0), 60) + 1)', 'n')}", f"    for {i} in range({self.pick('n', '1, n')}):", f"        for {y} in range({self.pick('n', i, f'max(0, {i} - k), {i}')}):", f"            if {tests}:",
+                           f"                {t}[{place}] += {value2}" if word == "+=" else f"                {t}[{place}] = {word}({t}[{place}], {value2})"]
+            lists = {t: [INT]}
+        elif shape == 46:  # a name that a step of a loop uses again and again
+            m, y, rest = f"m{self.count}", f"y{self.count}", f"o{self.count}"
+            self.lines += [f"    {c} = 0", f"    {t} = [0] * 7", f"    for {i} in range({self.pick('n', 'n', '1, n')}):",
+                           f"        {m} = {self.pick(f'sum(1 for z in a if z * a[{i}] % 3 == 1)', f'sum(b[q] for q in range({i}) if a[q] < a[{i}])', f'max(z * b[{i}] for z in a[{i}:])', f'sum(10 // z for z in b if z > a[{i}])', f'min(b[:{i}]) + sum(b[:{i}])', f'len(set(z // (k + 1) for z in a[:{i}]))')}"]
+            for _ in range(self.pick(1, 2, 3)):
+                self.lines += [f"        if {self.pick(f'{m} % 3 == 0', f'{m} > {i}', f'{m} < a[{i}]', f'{m} > 2 and b[{i}] > 0')}:", f"            {m} = {self.pick(f'{m} + 1', f'{m} * 2 - 1', f'{m} - a[{i}]', f'max({m}, 3)')}"]
+                self.lines += ["        else:", f"            {m} = {self.pick(f'{m} - 2', f'abs({m})')}"] if self.chance(0.3) else []
+            if self.chance(0.5):
+                self.lines += [f"        {rest} = {self.pick(f'sum(z % 5 for z in a if z > {m})', f'sum(1 for z in range(n) if b[z] == {m})', f'{m} * {m} % 7')}", f"        for {y} in {self.pick('a', 'range(n)', f'range({i})')}:", f"            if {self.pick(f'{y} > {rest}', f'{y} * {m} % 3 == {rest} % 3', f'{y} != {m} and {y} < {rest}', f'b[{i}] > 2 and {y} < {m} or b[{i}] < 1 and {y} > {m}', f'({y} != {m} if a[{i}] > 1 else {y} == {rest})')}:", f"                {c} += {self.pick('1', m, f'{rest} - {m}', y)}"]
+            self.lines += self.pick([f"        {c} += {m}"], [f"        {t}[{m} % 7] += {m}"], [f"        if {m} == {self.pick('k', '3')}:", "            break", f"        {c} += {m} * {m}"], [f"        {c} = max({c}, {m})"] if f"{c} +=" not in self.lines[-1] else [f"        {c} -= {m}"])
+            lists, scalars = {t: [INT]}, {c: INT}
+        elif shape == 47:  # a function that calls itself once, so that it keeps no results
+            g, y = f"g{self.count}", f"y{self.count}"
+            how, two = self.pick((f"def {g}(p, q):\n    return p if q == 0 else {g}(q, p % q)", True), (f"def {g}(p, q):\n    if q <= 0:\n        return {self.pick('0', 'p', '1')}\n    return {g}(p {self.pick('+ 1', '* 2 % 11', '- q')}, q {self.pick('- 1', '// 2', '- 2')}) + {self.pick('p', '1', 'q % 3', 'a[q % n]')}", True),
+                                 (f"def {g}(p):\n    return 0 if p == 0 else p % 10 + {g}(p // 10)", False), (f"def {g}(p):\n    if p <= {self.pick('1', '0', '-3')}:\n        return {self.pick('0', '1', 'k')}\n    if p % 2 == 0:\n        return {g}(p // 2) + 1\n    return {g}(p {self.pick('- 1', '- 3', '// 3')}) + {self.pick('1', 'p', 'len(a)')}", False),
+                                 (f"def {g}(p, q):\n    return 1 if q == 0 else {g}(p * p % 97, q // 2) * (p if q % 2 else 1) % 97", True), (f"def {g}(p):\n    return {self.pick('0.5', '1.0')} if p <= 0 else {g}(p - {self.pick('1', '2', '7')}) {self.pick('* 0.5', '+ 0.25', '/ 3')}", False))
+            self.lines += ["    " + x for x in how.split("\n")]
+            asked = [f"{g}({self.pick(f'a[{i}]', f'a[{i}] * 1000', f'abs(b[{i}])', i, '10**9', f'{i} * 7919')}{', ' + self.pick(f'abs(b[{i}])', i, 'k', f'b[{i}]', '360') if two else ''})" for _ in range(2)]
+            tested = self.pick(asked[0], asked[1])
+            self.lines += [f"    {t} = [{asked[0]} for {i} in range(n)]", f"    {u} = [{asked[1]} if {tested} {self.pick('>', '==', '!=')} {self.pick('1', '0', 'k')} else {asked[0]} for {i} in range({self.pick('n', 'k')})]",
+                           f"    {c} = {self.pick(f'sum(1 for {i} in range(n) for {y} in range({i}) if {asked[0]} > {y})', f'max(({asked[1]} for {i} in range(n)), default=0)', f'sum({asked[0]} for {i} in range(n))')}"]
+            real = FLOAT if "/ 3" in how or "0.5" in how or "1.0" in how else INT
+            lists, scalars = {t: [real], u: [real]}, {c: INT if "1 for" in self.lines[-1] else real}
         elif shape == 15:
             self.lines += [f"    {t} = [{test} for {i} in range(n)]", self.pick(f"    {t}.sort()", f"    {t} = sorted({t})", f"    {t} = {t}[::-1]", f"    {c} = max({t}, default=False)"), f"    {c} = sum({t})"]
             lists, scalars = {t: [BOOL]}, {c: INT}

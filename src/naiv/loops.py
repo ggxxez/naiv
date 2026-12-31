@@ -407,7 +407,7 @@ class Loops:
         e, t = value
         if t != "float" or e[0] in ("float_", "exact", "sure"):
             return False
-        if e[0] == "var" or e[0] == "get" and self.unit.arrays[e[1]].kind == "input":
+        if e[0] == "var" and not any(isinstance(s, tuple) and s[0] == e[1] for s in self.unit.steps) or e[0] == "get" and self.unit.arrays[e[1]].kind == "input":
             return self.odd == 2 or e[1] in self.unit.given
         return e[0] != "float" or e[1] != e[1]
 
@@ -551,24 +551,28 @@ class Loops:
             return self.fill([key], {key: found}, {key: before})[key]
         k = self.fresh("at")
         me = ("var", k)
-        out = self.start_of(old, me)
+        out, puts = self.start_of(old, me), []
+        start = out[0]
         for w in found:
             e, t = w.value
             if t == "int" and old.type == "float":
                 e, t = ("float_" if w.kind == "sum" else "exact", e), "float"
             if t != old.type:
                 self.fail(w.node, f"{name} mixes values of different types", "start it with [0.0] * n if it holds floats")
-            hit = (*w.conditions, ("eq", self.wrapped(w.index, old.sizes[0]), me))
+            at = self.wrapped(w.index, old.sizes[0])
+            numbers = (("feq", e, e),) if w.kind != "sum" and self.may_be_nan((e, t)) else ()  # a nan is never less or more than anything
+            puts.append((w.kind, ("reduce", "put", w.binders, (*w.conditions, *numbers), ("put", at, e), None)))
+            hit = (*w.conditions, ("eq", at, me))
             if w.kind == "sum" and t == "float":
                 out = ("reduce", "sum", w.binders, hit, e, out[0]), t
             elif w.kind == "sum":
                 out = self.arithmetic("add", out, (("reduce", "sum", w.binders, hit, e, None), t), w.node)
             else:
-                tests = (*hit, ("feq", e, e)) if self.may_be_nan((e, t)) else hit
-                out = (("f" if t == "float" else "") + w.kind + "2", out[0], ("reduce", w.kind, w.binders, tests, e, out[0])), t
+                out = (("f" if t == "float" else "") + w.kind + "2", out[0], ("reduce", w.kind, w.binders, (*hit, *numbers), e, out[0])), t
         self.naturals.add(k)
         made = self.add_list(name, k, old.sizes[0], out, u.node)
-        self.unit.arrays[made[1]].loops = max(len(w.binders) for w in found)
+        array = self.unit.arrays[made[1]]
+        array.loops, array.puts = max(len(w.binders) for w in found), () if same else (start, tuple(puts))
         return made, (v, max(w.when for w in found), self.inner_loops(found)) if same else None
 
     @staticmethod

@@ -172,11 +172,14 @@ class Outside:
     def find(self, name):
         value = self.raw(name)
         self.used.append((self, name, copy.deepcopy(value) if isinstance(value, (list, tuple)) else value))
-        while isinstance(value, (Fast, functools._lru_cache_wrapper)):  # naiv remembers results anyway
+        remembers = False
+        while isinstance(value, (Fast, functools._lru_cache_wrapper)):
+            remembers |= not isinstance(value, Fast)
             value = value.function if isinstance(value, Fast) else value.__wrapped__
         tree = tree_of(value) if inspect.isfunction(value) else None
         if tree is None:
             return value
+        tree.remembers = remembers or getattr(tree, "remembers", False)
         tree.outside = Outside(value, self.used)
         return tree
 
@@ -280,8 +283,8 @@ class Program:
         if isinstance(r, Array):
             n, m = cell.n[0], cell.n[1] if len(r.sizes) == 2 else None
             t = ctypes.c_double if r.type == FLOAT else ctypes.c_int64 if r.type != BOOL else ctypes.c_int
-            data = (t * (n * m if m is not None else n)).from_address(cell.p) if n and m != 0 else []
-            data = [bool(x) for x in data] if r.type == BOOL else [words[x] for x in data] if r.type == TEXT else list(data)
+            data = (t * (n * m if m is not None else n)).from_address(cell.p)[:] if n and m != 0 else []
+            data = [bool(x) for x in data] if r.type == BOOL else [words[x] for x in data] if r.type == TEXT else data
             if r.letters:
                 return "".join(data)
             outer, inner = (tuple if x == "tuple" else list for x in r.forms)
@@ -377,7 +380,10 @@ def load(path):
     with tokenize.open(path) as f:
         tree = ast.parse(f.read(), str(path))
     space, kept, unread, same = {"__name__": "naiv_program"}, [], {}, {}  # same: name -> all names that may stand for the same list
-    functions = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    functions = {}  # name -> all functions of this name, wherever they are
+    for n in ast.walk(tree):
+        if isinstance(n, ast.FunctionDef):
+            functions.setdefault(n.name, []).append(n)
 
     def one_list(names):
         group = names.union(*(same.get(n, ()) for n in names))
@@ -399,6 +405,7 @@ def load(path):
             run(s)
         elif isinstance(s, ast.FunctionDef):
             s.strange = any(ast.unparse(d).split("(")[0].rpartition(".")[2] not in ("fast", "cache", "lru_cache") for d in s.decorator_list)
+            s.remembers = any(ast.unparse(d).split("(")[0].rpartition(".")[2] in ("cache", "lru_cache") for d in s.decorator_list)
             s.decorator_list = []
             s.early = {n: unread[n] for d in (*s.args.defaults, *s.args.kw_defaults) if d for n in names_in(d) & unread.keys()}
             space.update({n: None for n in s.early})  # what it was is no longer true, and must not get into the defaults
@@ -475,8 +482,8 @@ def reached(s, functions, same):
             told.add(name)
             for m in same.get(name, {name}) & functions.keys() - seen:
                 seen.add(m)
-                todo.append(functions[m])
-                meddles |= meddling(functions[m])
+                todo += functions[m]
+                meddles |= any(map(meddling, functions[m]))
     return told - functions.keys(), new, meddles
 
 
@@ -500,7 +507,8 @@ def meddling(s):
         if isinstance(e, ast.ListComp):
             return not deep or new(e.elt, True)
         return isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id in NEW and (not deep or e.func.id not in ("list", "sorted", "set", "dict"))
-    values, others, numbers = {}, set(), set()  # name -> what it is given; names that come about in another way; those of whole numbers and floats
+    # name -> what goes into it; names that are given a value here; names that come about in another way; those of whole numbers and floats
+    values, given, others, numbers = {}, set(), set(), set()
     if isinstance(s, ast.FunctionDef):
         numbers = {x.arg for x in ast.walk(s) if isinstance(x, ast.arg) and x.annotation and ast.unparse(x.annotation) in ("int", "float", "str", "bool")} \
             | {x.target.id for x in ast.walk(s) if isinstance(x, (ast.For, ast.comprehension)) and isinstance(x.target, ast.Name) and ast.unparse(x.iter).startswith("range(")}
@@ -508,6 +516,7 @@ def meddling(s):
             if isinstance(x, (ast.Assign, ast.AnnAssign)) and x.value is not None:
                 for t in x.targets if isinstance(x, ast.Assign) else [x.target]:
                     if isinstance(t, ast.Name):
+                        given.add(t.id)
                         values.setdefault(t.id, []).append(x.value)
                     elif isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name):
                         values.setdefault(t.value.id, []).append(ast.List([x.value], ast.Load()))
@@ -529,7 +538,7 @@ def meddling(s):
     def mine(e, deep):
         while isinstance(e, ast.Subscript):
             e, deep = e.value, True
-        return isinstance(e, ast.Name) and e.id not in others and e.id in values and all(new(v, deep) for v in values[e.id])
+        return isinstance(e, ast.Name) and e.id in given - others and all(new(v, deep) for v in values[e.id])
     for x in ast.walk(s):
         if isinstance(x, ast.AugAssign):
             if not mine(x.target, False):

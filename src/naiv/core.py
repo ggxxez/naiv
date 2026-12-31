@@ -103,6 +103,26 @@ def walk(e):
         yield from walk(c)
 
 
+def alike(x, y, names):
+    """Are two expressions the same, apart from what their variables are called? names: variable of x -> variable of y."""
+    x, y = bare(x), bare(y)
+    if x[0] == "var" or y[0] == "var":
+        return x[0] == y[0] and names.get(x[1], x[1]) == y[1]
+    if x[0] == "reduce" == y[0]:
+        if len(x[2]) != len(y[2]) or len(x[3]) != len(y[3]) or x[1] != y[1] or bool(x[5]) != bool(y[5]):
+            return False
+        inner = dict(names)
+        for (v, *ends), (w, *others) in zip(x[2], y[2]):
+            if not all(alike(a, b, inner) for a, b in zip(ends, others)):
+                return False
+            inner[v] = w
+        return all(alike(a, b, inner) for a, b in zip((*x[3], x[4]), (*y[3], y[4]))) and (not x[5] or alike(x[5], y[5], names))
+    if x[0] != y[0] or x[0] in LEAVES or x[0] in ("get", "call", "busy_get") and x[1] != y[1]:
+        return x == y
+    inside = children(x), children(y)
+    return len(inside[0]) == len(inside[1]) and all(alike(a, b, names) for a, b in zip(*inside))
+
+
 @lru_cache(maxsize=200_000)
 def neat(e):
     """The same expression with its indices in canonical form. The arithmetic stays as it is written, so that it cannot overflow where

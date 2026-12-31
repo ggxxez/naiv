@@ -51,6 +51,40 @@ PROGRAMS = {  # name: (program, the arguments of each call)
                      (list(range(1, 1000)),)),
     "name_in_a_recursion": ("def f(a):\n def g(n):\n  if n < 2:\n   return 0\n  top = max(a[:n])\n  return g(n // 2) + sum(1 for x in a[:n] if 2 * x > top)\n return g(len(a))",
                      (list(range(100_000)),)),
+    # names that short loops make from one another
+    "names_in_a_row": ("def f(a, w):\n c = 0\n for x in a:\n  d = sum(x * q % 10 * w[q] for q in range(10))\n  e = sum(1 for q in range(10) if w[q] * d % 11 > 5)"
+                       "\n  g = sum(1 for q in range(10) if w[q] * e % 7 > 2)\n  for y in a:\n   if y * g % 7 == 3:\n    c += 1\n return c",
+                       (SMALL[:2000], [3, 1, 4, 1, 5, 9, 2, 6, 5, 3])),
+    "name_used_again": ("def f(a):\n c = 0\n for x in a:\n  d = sum(1 for y in a if x * y % 7 == 3)\n  if d > 5:\n   d = d + 1\n  else:\n   d = d - 1\n  if d % 3 == 0:\n   d = d + 2\n"
+                        "  if d % 5 == 0:\n   d = d + 2\n  elif d % 5 == 1:\n   d = d - 5\n  if d % 7 == 0:\n   d = d + 2\n  c += d\n return c",
+                        (SMALL[:2000],)),
+    # functions that call themselves once
+    "common_divisors": ("def f(a, b):\n def g(x, y): return x if y == 0 else g(y, x % y)\n return sum(1 for x in a for y in b if g(x, y) == 1)", (SMALL[:1500], COSTLY)),
+    "digits": ("def f(a):\n def d(x): return 0 if x == 0 else x % 10 + d(x // 10)\n return max(d(x) for x in a)", (SMALL * 5,)),
+    # tables that loops change here and there
+    "divisors": ("def f(n):\n t = [0] * (n + 1)\n for d in range(1, n + 1):\n  for k in range(1, n // d + 1):\n   t[d * k] += 1\n return t", (50_000,)),
+    "guests": ("def f(a, b):\n t = [0] * (max(a) + max(b) + 1)\n for s, k in zip(a, b):\n  for day in range(s, s + k):\n   t[day] += 1\n return max(t)", (SMALL, [1 + x % 5 for x in SMALL])),
+    "duels": ("def f(a, k):\n n = len(a)\n t = [0] * n\n for i in range(n):\n  for j in range(i + 1, min(n, i + k + 1)):\n   if a[i] > a[j]:\n    t[i] += 1\n   elif a[j] > a[i]:"
+              "\n    t[j] += 1\n return t", (MIXED, 3)),
+    "differences": ("def f(a):\n t = [0] * (max(a) + 1)\n for i in range(len(a)):\n  for j in range(i):\n   t[abs(a[i] - a[j])] += 1\n return max(t)", (SMALL[:300],)),
+    "sums_of_two": ("def f(a, b):\n t = [0] * (max(a) + max(b) + 1)\n for x in a:\n  for y in b:\n   t[x + y] += 1\n return max(t)", (SMALL[:300], SMALL[300:600])),
+    "best_of_a_product": ("def f(a, x):\n t = [0.0] * 20_000\n for i in range(len(a)):\n  for j in range(len(a)):\n   t[a[i] * a[j] % 20_000] = max(t[a[i] * a[j] % 20_000], x[i] + x[j])"
+                          "\n return max(t)", (SMALL[:300], [v / 4 for v in SMALL[:300]])),
+    "few_accounts": ("def f(a, b):\n t = [0] * (max(a) + max(b) + 1)\n for p, q in zip(a, b):\n  t[p] -= 1\n  t[q] += 1\n return sum(1 for p in a if t[p] < 0)",
+                     ([x * 9 for x in SMALL[:500]], [x * 9 for x in SMALL[500:1000]])),
+    "a_table_with_an_infinity": ("def f(a, x):\n t = [0.0] * (max(a) + 1)\n for p, v in zip(a, x):\n  t[p] += v\n return t[a[0]]", (SMALL, [float("inf")] + [1.5] * (len(SMALL) - 1))),
+    # ranges with a large step
+    "days_in_milliseconds": ("def f(a, b): return sum(1 for t in range(a, b, 86_400_000) if t // 1000 % 7 == 3), [t for t in reversed(range(a, b, 86_400_000))][:3]",
+                             (1_700_000_000_000, 1_700_000_000_000 + 60 * 86_400_000)),
+    "is_it_in_the_range": ("def f(n, k):\n def steps(x): return 1 + steps(x // 2) if x in range(2, k) else 0\n return steps(n)", (10**15, 10**16)),
+    "in_the_range_with_an_infinity": ("def f(a, x, n): return sum(1 for k, y in zip(a, x) if k in range(n) and y > 0)", ([10**12] * 100, [float("inf")] * 100, 10**13)),
+    # how many different ones
+    "different_boxes": ("def f(a, n): return [len(set(x // k for x in a)) for k in range(1, n)]", (SMALL[:5000], 60)),
+    "different_floats": ("def f(x): return len(set(x))", ([float("inf")] + [i / 4 for i in range(60_000)],)),
+    "different_by_halves": ("def f(a):\n def g(lo, hi):\n  if hi - lo <= 3:\n   return len(set(a[lo:hi]))\n  m = (lo + hi) // 2\n  return max(g(lo, m), g(m, hi))\n return g(0, len(a))",
+                            (list(range(60_000)),)),
+    # the end of a range that takes long to compute, behind a test that never holds
+    "end_behind_a_test": (PAIRS + "def f(a, b, k): return [sum(1 for j in range(len(a)) if a[i] > k and j < pairs(b)) for i in range(len(a))]", (SMALL[:1000], MIXED, 10**9)),
     "name_with_an_infinity": ("def f(x):\n c = 0\n for v in x:\n  rank = sum(1 for y in x if y < v)\n  for z in x:\n   if z > rank:\n    c += 1\n return c",
                      ([float("inf")] + [i * 7919 % 1000 / 4 for i in range(1000)],)),
 }

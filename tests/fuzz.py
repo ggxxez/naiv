@@ -199,6 +199,7 @@ def truths(got, want):
     return isinstance(got, bool) == isinstance(want, bool)
 
 
+WHO = ["naiv", "naiv, after an error", "Python"]
 ERRORS = IndexError, ValueError, ZeroDivisionError, RecursionError, OverflowError
 
 
@@ -239,7 +240,7 @@ def compared(seed, runs, mark, wild):
             want = right(*copy.deepcopy(args))
         except (*ERRORS, NameError, TypeError) as e:
             want = type(e)
-        mark("naiv")
+        mark("naiv, after an error" if isinstance(want, type) else "naiv")
         try:
             got = f(*args)
         except NaivError as e:  # a program may be refused for some inputs only, such as a nan
@@ -273,7 +274,7 @@ def work(first, end, now, box):
     while time.time() < end:
         faulthandler.dump_traceback_later(30, exit=True, file=open(os.devnull, "w"))
         try:
-            out = one(seed, mark=lambda who: setattr(now, "value", seed if who == "naiv" else -seed))
+            out = one(seed, mark=lambda who: setattr(now, "value", seed * len(WHO) + WHO.index(who)))
         except Exception as e:  # noqa: BLE001
             out = "crashed", f"{type(e).__name__}: {e}", source_of(seed), None, None, None
         faulthandler.cancel_dump_traceback_later()
@@ -305,8 +306,9 @@ def main():
                 continue
             del running[k]
             if p.exitcode:
-                seed = abs(now[k].value)
-                verdict = "stopped" if now[k].value > 0 else "too slow in Python"
+                seed, who = divmod(now[k].value, len(WHO))
+                # Python stopped with an error before it came to something that never ends, for example with a number like 2**62.
+                verdict = ("stopped", "too slow after an error", "too slow in Python")[who]
                 found.append((seed, verdict, f"exit code {p.exitcode}", source_of(seed), None, None, None))
                 if time.time() < end:
                     running[k] = start(k, seed + STEP)

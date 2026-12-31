@@ -41,6 +41,7 @@ static i64 ticks, until, nested, made;
 /* The step at which something that may take this many has to stop. */
 static i64 span(i64 low, i64 high) { return high <= low ? 0 : (u64)high - (u64)low > (u64)I64_MAX ? I64_MAX : high - low; }
 static i64 ahead(i64 steps) { return steps > until - ticks ? until : ticks + steps; }
+static int late; /* whether the length of a range could not be told in time */
 static i64 depth, deepest, limit, fallbacks, items; /* calls inside one another, how many there may be, and how many for now; numbers in the data */
 static int filling, stack_bits;
 static const void *spent; /* the function that has been asked often enough */
@@ -145,6 +146,40 @@ static void memo_add(Memo *m, const i64 *k, i64 v, int code) {
   i64 at = memo_slot(m, k);
   if (!m->used[at]) m->count++;
   memcpy(m->keys + at * m->width, k, m->width * 8); m->values[at] = v; m->used[at] = code;
+}
+/* The last results of a function that is as quickly computed as looked up. */
+typedef struct { i64 keys[64][4], values[64]; uint8_t used[64]; } Recent;
+static i64 *recent_slot(Recent *r, const i64 *k, int w, int *found) {
+  int at = hash_key(k, w) >> 58;
+  *found = r->used[at] && !memcmp(r->keys[at], k, w * 8);
+  return r->values + at;
+}
+static void recent_add(Recent *r, const i64 *k, int w, i64 v) {
+  int found; i64 *slot = recent_slot(r, k, w, &found), at = slot - r->values;
+  memcpy(r->keys[at], k, w * 8); *slot = v; r->used[at] = 1;
+}
+/* What a loop has met so far: a short list, and a hash table when there is more. */
+typedef struct { i64 *v, cap, count, few[16]; int zero; } Seen;
+static i64 *seen_slot(Seen *s, i64 k) {
+  u64 at = mix(1, k) & (s->cap - 1);
+  while (s->v[at] && s->v[at] != k) at = (at + 1) & (s->cap - 1);
+  return s->v + at;
+}
+/* 1 the first time that k comes up. */
+static int unseen(Seen *s, i64 k) {
+  if (!s->cap) {
+    for (i64 i = 0; i < s->count; i++) if (s->few[i] == k) return 0;
+    if (s->count < 16) { s->few[s->count++] = k; return 1; }
+  }
+  if (s->count * 2 >= s->cap) {
+    i64 *old = s->cap ? s->v : s->few, many = s->cap ? s->cap : 16;
+    s->cap = s->cap ? s->cap * 4 : 128; s->v = zeroed(s->cap * 8);
+    for (i64 i = 0; i < many; i++) if (old[i]) *seen_slot(s, old[i]) = old[i]; else if (many == 16) s->zero = 1;
+  }
+  if (!k) { int first = !s->zero; s->zero = 1; s->count += first; return first; }
+  i64 *slot = seen_slot(s, k);
+  if (*slot) return 0;
+  *slot = k; s->count++; return 1;
 }
 static i64 bits_of(f64 x) { i64 b; memcpy(&b, &x, 8); return b; }
 static f64 from_bits(i64 b) { f64 x; memcpy(&x, &b, 8); return x; }

@@ -14,7 +14,7 @@ The annotation decides what an empty list holds. Texts can be compared, looked f
 
 **You can use**
 - numbers, `+ - * / // % **`, comparisons, `and or not`, `x if c else y`, `abs min max len int float`
-- `sum`, `min(..., default=)`, `max(..., default=)`, `any`, `all`, `len(set(...))`, `a.count(x)`, `x in a`
+- `sum`, `min(..., default=)`, `max(..., default=)`, `any`, `all`, `len(set(...))` or `len({... for ...})`, `a.count(x)`, `x in a`
 - comprehensions over `range`, lists, slices, `enumerate`, `zip`, `combinations(a, 2)`, with conditions inside `sum`, `min`, `max`, `any`, `all`
 - lists as `[expression for i in range(n)]`, `[x for x in a if x > 0]`, `[0] * n`, `sorted(a)`
 - `for` loops that only collect: `count += x`, `best = max(best, x)`, `if x > best: best = x`, `found = True`, `table[i] += x`, `out.append(x)` in one place,

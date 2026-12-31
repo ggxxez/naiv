@@ -186,9 +186,37 @@ AGREE = {
     "letters_in_slices": ("def f(s): return [[len(set(s[i:j])) for j in range(len(s) + 1)] for i in range(len(s) + 1)]", ("abcab",), ("aab",)),
     "numbers_in_slices": ("def f(a, k): return [len(set(a[i - k:i + 1])) for i in range(len(a))]", ([1, 2, 1, 3, 3], 2), ([1, 2, 1, 3, 3], -1), ([1, 2, 1], 5)),
     "floats_in_slices": ("def f(x, k): return [len(set(x[i:i + k])) for i in range(len(x))]", ([1.0, 2.5, 1.0, 0.0, -0.0], 3)),
+    # the fifth review: names that are tested in a loop which does not run
+    "name_before_no_loop": ("def f(a: list[int], b: list[int]):\n top = max(a)\n return sum(x * y % 5 for x in a for y in b if top > 2)", ([3], []), ([3], [2, 4]), ([1], [2])),
+    "name_before_a_short_loop": ("def f(a):\n n = len(a)\n top = max(a)\n c = 0\n for i in range(n):\n  for j in range(1, n):\n   if a[i] == top and a[j] < top:\n    c += 1\n return c", ([5],), ([5, 5, 3],)),
+    "helper_before_no_loop": ("def average(t):\n m = sum(t) // len(t)\n return m\ndef f(a, b): return sum(1 for x in a for y in b if x > average(b))", ([1, 2, 3], []), ([1, 2, 3], [2, 2])),
+    # what a sum has found beside its main part
+    "cancels_but_for_a_little": ("def f(a, v):\n n = len(a)\n return sum(v[j] for i in range(n) if max(v) > i for j in range(n) if a[j] == a[i])", ([1] * 12, [1e16, 1.0, -1e16] * 4)),
+    # tables that loops change here and there
+    "both_of_a_pair": ("def f(a, k):\n n = len(a)\n won = [0] * n\n for i in range(n):\n  for j in range(i + 1, min(n, i + k + 1)):\n   if a[i] > a[j]:\n    won[i] += 1\n   elif a[j] > a[i]:\n    won[j] += 1\n return won",
+                       ([3, 1, 2, 2, 5], 2), ([], 1), ([1], 4)),
+    "place_that_is_not_asked_for": ("def f(a, b):\n t = [0] * 3\n for i in range(len(a)):\n  for y in b:\n   if y > a[i]:\n    t[10 // a[i]] += y\n return t", ([5, 0, 9], []), ([5, 9, 6], [7, 8]), ([5, 0], [-1])),
+    "largest_in_a_place": ("def f(a, x):\n t = [0.5] * 4\n u = [9] * 4\n for i in range(len(a)):\n  for j in range(len(a)):\n   if a[i] != a[j]:\n    t[a[i] % 4] = max(t[a[i] % 4], x[j])\n    u[a[j] - a[i]] = min(u[a[j] - a[i]], i)\n return t, u",
+                           ([1, 2, 3, 2], [2.5, -1.0, INF, 0.25]), ([], []), ([7], [1.5])),
+    "default_in_a_place": ("def f(a, b, k):\n t = [2] * 3\n u = [-2] * 3\n for j in range(k):\n  t[k % 3] = min(t[k % 3], min((y for y in b if y < a[j]), default=0))\n  for i in range(len(a)):\n   u[a[i] % 3] = max(u[a[i] % 3], max((y for y in b if y > a[i]), default=0))\n return t, u",
+                           ([1, 4, 6], [], 2), ([1, 4, 6], [5, 3], 3)),
+    "beyond_and_back": ("def f(a, b):\n t = [0] * 2\n for x in a:\n  for y in b:\n   t[y % 2] += x * y\n return t", ([2**31, 2**31], [2**31, 2**31, -(2**31), -(2**31)]), ([1, 2], [3, 4])),
+    "wraps_round_in_a_pair": ("def f(a):\n t = [0] * 5\n for i in range(len(a)):\n  for j in range(len(a)):\n   t[i - j] += a[j]\n return t", ([1, 2, 3],), ([],), ([1, 2, 3, 4, 5],)),
+    "read_after_two_loops": ("def f(a):\n t = [0] * 9\n u = [1] * 9\n for x in a:\n  t[x] += 1\n for x in range(9):\n  for y in range(x + 1, 9):\n   if t[y] > t[x]:\n    u[x + y - 9] += t[x] - t[y]\n return t, u", ([1, 1, 4],)),
+    # how many different ones
+    "different_boxes": ("def f(a): return [len(set(x // k for x in a)) for k in range(1, 9)], [len({x * k % 7 for x in a if x % k != 1}) for k in range(1, 9)]", ([5, 17, 80, 81, 5, 0, -3] * 9,), ([],)),
+    "different_floats": ("def f(x): return len(set(x)), len({v * 0.5 for v in x}), len({v / 3 for v in x[1:]})", ([INF, 1.0, -0.0, 0.0, 1.0, -INF] * 5,), ([2.5, 2.5],), ([-1.0, 1.0],)),
+    "different_ones_so_far": ("def f(a): return sum(a[i] for i in range(len(a)) if not any(a[j] == a[i] for j in range(i))), [sum(1 for i in range(q) if not any(a[j] * i == a[i] * i for j in range(i))) for q in range(len(a))]", ([2, 3, 2, 0, 3, 7],)),
+    "different_ranks": ("def f(a): return [len(set(sum(1 for z in a if z < y) % m for y in a)) for m in range(1, 5)]", ([5, 3, 9, 3, 1, 7],)),
+    # loops that take larger steps, or one step only
+    "steps_of_a_range": ("def f(a, b): return [x for x in range(a, b, 7)], [x for x in range(b, a, -7)], [i * x for i, x in enumerate(range(a, b, 5))], sum(x * y for x in range(a, b, 3) for y in range(x, b, 4)), [x for x in reversed(range(b, a, -9))]", (3, 50), (-20, 9), (9, 3), (0, 1)),
+    "steps_near_the_end": ("def f(a, b): return [x for x in range(a, b, 7)], [x for x in range(b, a, -7)], [x for x in reversed(range(a, b, 7))]", (2**63 - 60, 2**63 - 9), (9 - 2**63, 60 - 2**63)),
+    "one_value": ("def f(a, n): return [sum(j * 2 for j in range(n) if j == x) for x in a], [x in range(2, n, 3) for x in a], [sum(1 for j in range(1, n) if 6 // j > 1 and j == x) for x in a], [any(j == 10 // x for j in range(n, 0, -2)) for x in a if x]",
+                  ([-1, 0, 2, 5, 9, 11], 10), ([3], 0), ([8], 9)),
 }
 
 MAY_REFUSE = {
+    "a_nan_before_the_loop": ("def f(x):\n gap = max(x) - min(x)\n best = 0.0\n for v in x:\n  best = max(gap, best)\n return best", ([INF, INF],), ([1.0, 3.0],)),
     "account": ("def f(a, x):\n t = [0] * 3\n for i in range(len(a)):\n  t[a[i]] += x[i]\n  t[a[i]] = max(t[a[i]], 0)\n return t", ([0, 0, 1], [-5, 3, 2])),
     "substring": ("def f(s): return 'rent' in s, s.count('rent')", ("rent and rent",)),
     "after_the_loop": ("def f(a):\n x = 7\n for x in a:\n  pass\n return x", ([1, 2],), ([],)),
@@ -681,6 +709,10 @@ CHANGED = {
     "inside_a_list": "K = [1, 2]\ndef put():\n    t = [K]\n    t[0] += [5]\nput()\ndef f(x: int) -> int: return x + sum(K)\n",
     "default": "RATE = 1\nRATE += 4\ndef f(x: int, rate: int = RATE) -> int: return x * rate\n",
     "default_list": "K = [1]\ndef f(x: int, k: list[int] = K) -> int: return x * sum(k)\nK.append(4)\n",
+    "by_its_own_name": "K = [1, 2]\ndef setup():\n    K.append(5)\nsetup()\ndef f(x: int) -> int: return x + sum(K)\n",
+    "one_by_one": "PRIME = [True] * 30\ndef sieve():\n    for i in range(2, 30):\n        for j in range(2 * i, 30, i):\n            PRIME[j] = False\nsieve()\ndef f(x: int) -> int: return sum(1 for i in range(2, x) if PRIME[i])\n",
+    "two_of_a_name": "K = [1, 2]\ndef setup(t):\n    t.append(5)\nsetup(K)\ndef setup(n: int) -> int: return n + sum(K)\n",
+    "inner_of_the_same_name": "K = [1, 2]\ndef put(t): t.append(5)\ndef other(x: int) -> int:\n    def put(y): return y\n    return put(x)\nput(K)\ndef f(x: int) -> int: return x + sum(K)\n",
     "index": "LAST = 0\nK = [1, 2]\nLAST += 1\nK[LAST] = 5\ndef f(x: int) -> int: return x * K[0]\n",
 }
 

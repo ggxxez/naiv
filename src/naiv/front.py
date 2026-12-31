@@ -32,8 +32,10 @@ class Array:
     shown: str = ""  # what the program calls it
     line: int = 0
     loops: int | None = None  # how many loops deep the program fills it, if not one for each element
+    puts: tuple = ()  # list that a loop changes here and there: (an entry before that, the changes as (sum, min or max, the loops that make them))
     letters: bool = False  # one text, seen as the list of its characters
     frozen: bool = False  # may be another list of the program under a second name, so it must not be changed
+    remembers: bool = True  # function: Python keeps its results, too
     more: tuple = ()  # function: variables of the loops around the call that it reads, passed on as further arguments
     forms: tuple = ("list", "list")  # input: what kinds of sequence Python was given, for the list itself and for its rows
     whole: bool = False  # input: floats, some of which are whole numbers in Python
@@ -872,6 +874,8 @@ class Front(Loops):
         if name in ("min", "max") and len(n.args) >= 2:
             return self.extreme(name, n.args, scope, n)
         if name == "len" and len(n.args) == 1:
+            if isinstance(n.args[0], ast.SetComp):
+                return self.distinct(n.args[0], scope), INT
             if isinstance(n.args[0], ast.Call) and self.called(n.args[0], scope) == "set" and len(n.args[0].args) == 1:
                 return self.distinct(n.args[0].args[0], scope), INT
             if isinstance(n.args[0], ast.Name) and scope.get(n.args[0].id, ("",))[0] == "range":
@@ -1036,6 +1040,7 @@ class Front(Loops):
         more = {v for x in around.values() for e in (x[2] if x[0] == "row" else x[1] if x[0] == "range" else x[:1] if self.scalar(x) else ()) for v in free(e)} - self.scalars()
         variables, more = (*variables, *sorted(more)), tuple(sorted(more))
         table = Array(self.fresh(name), BOOL, [], "function", variables, shown=name, line=f.lineno, more=more)
+        table.remembers = getattr(f, "remembers", False) or any(ast.unparse(d).split("(")[0].rpartition(".")[2] in ("cache", "lru_cache") for d in f.decorator_list)
         self.unit.arrays[table.name] = table
         # What it returns may depend on what it returns: a truth value if that fits, else a whole number, else a float; or a text.
         refused, left = None, [INT, FLOAT, TEXT]
