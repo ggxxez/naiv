@@ -912,8 +912,16 @@ class Front(Loops):
         (w, _, _), second, y = run()
         if x[1] == FLOAT and self.odd == 2:
             self.fail(n, "a set of data that holds a nan")
+        plain = x[0] == ("get", x[0][1], ("var", v)) and not first and not second
         x = (("sure", x[0]), FLOAT) if x[1] == FLOAT else x
         self.unit.linear.add(w)
+        if plain and low != ZERO and not self.odd:
+            # A slice: an item is new in it if the last one equal to it, anywhere before it, lies before the slice.
+            back = self.fresh("w") + "_down"
+            same = self.compare("eq", False, (substitute(y[0], {w: ("var", back)}), y[1]), x, n)
+            last = ("reduce", "max", ((back, ZERO, ("var", v)),), (same,), ("var", back), ("int", -1))
+            self.unit.linear.add(back)
+            return "reduce", "sum", ((v, low, high),), (("lt", last, low),), ONE, None
         before = ("reduce", "any", ((w, low, ("var", v)),), tuple(second), self.compare("eq", False, y, x, n), None)
         return "reduce", "sum", ((v, low, high),), (*first, ("not", before)), ONE, None
 

@@ -26,8 +26,9 @@ ERRORS = {1: (IndexError, "list index out of range"), 2: (ZeroDivisionError, "di
           7: (NaivError, "a table entry is read before the loop has filled it, or a loop fills it from a negative index on"),
           9: (OverflowError, "a whole number above 2**53 meets a float, which cannot hold it exactly"),
           10: (ValueError, "the root of a negative number"), 11: (OverflowError, "a power is too large for a float"), 12: (RecursionError, "a function keeps calling itself"),
-          14: (NaivError, "a nan is sorted, or looked for in a list")}
+          14: (NaivError, "a nan is sorted, or looked for in a list"), 15: (RuntimeError, "naiv has lost track of what it has made"), 16: (RuntimeError, "naiv has stopped too early")}
 MEMORY, ODD = 6, 8  # out of memory; an infinity or a nan in the data
+LARGEST = 3_000_000  # characters of C
 
 
 class Cell(ctypes.Structure):
@@ -200,15 +201,17 @@ class Program:
     """One function compiled for one combination of argument types."""
 
     def __init__(self, tree: ast.FunctionDef, kinds, outside=None, fast=True, naturals=(), odd=0, whole=False):
-        from .plan import Planner
-        self.unit = Front(kinds, outside, naturals, odd).function(tree)
+        from .plan import Hoister, Planner
+        for planner in [Planner, Hoister] if fast and not odd else [Hoister] if fast else [None]:
+            self.unit = Front(kinds, outside, naturals, odd).function(tree)
+            self.gen = Gen(self.unit, None)
+            self.gen.odd, self.gen.whole = odd, whole or any(a.whole for a in self.unit.arrays.values())
+            self.gen.planner = planner and planner(self.gen)
+            self.source = self.gen.program()
+            if len(self.source) <= LARGEST:  # the C compiler would take minutes for more; then the loops stay as they are written
+                break
         self.used = outside.used if outside else []
         self.given = len(kinds)
-        self.gen = Gen(self.unit, None)
-        self.gen.odd, self.gen.whole = odd, whole or any(a.whole for a in self.unit.arrays.values())
-        if fast and not odd:
-            self.gen.planner = Planner(self.gen)
-        self.source = self.gen.program()
         self.notes = self.gen.notes
         self.library = self.lock = None
         self.fallbacks = 0
@@ -318,6 +321,9 @@ class Fast:
     def bound(self, args, named):
         """The arguments of a call by name, as Python's own numbers and lists."""
         bound = self.signature.bind(*args, **named)
+        for a in (*self.tree.args.posonlyargs, *self.tree.args.args, *self.tree.args.kwonlyargs):
+            if a.arg not in bound.arguments and hasattr(a, "unread"):
+                raise NaivError(a.unread, self.tree.lineno, f"give {a.arg} when you call {self.tree.name}")
         bound.apply_defaults()
         return {n: plain_python(v) for n, v in bound.arguments.items()}
 
@@ -364,60 +370,75 @@ def fast(function):
 
 
 def load(path):
-    """The functions of a Python file, without running the file: a list of Fast objects in order, by name."""
+    """The functions of a Python file, without running the file: a list of Fast objects in order, by name.
+
+    Only constants are worked out. Whatever else the file does outside its functions is not run, so that nobody knows any more what the names
+    hold that it may change."""
     with tokenize.open(path) as f:
         tree = ast.parse(f.read(), str(path))
-    space, out, kept, unread, same = {"__name__": "naiv_program"}, [], [], {}, {}
-    functions, indirect = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}, set()
+    space, kept, unread, same = {"__name__": "naiv_program"}, [], {}, {}  # same: name -> all names that may stand for the same list
+    functions = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
 
-    def lose(names, line):
-        """From here on nobody knows what these names hold, nor what other names for the same list do."""
-        for n in names:
-            indirect.update(same.get(n, set()) - names - unread.keys())
-            unread.update({m: Unread(line) for m in same.get(n, {n})})
-        indirect.difference_update(names)
+    def one_list(names):
+        group = names.union(*(same.get(n, ()) for n in names))
+        same.update(dict.fromkeys(group, group))
+
+    def run(s):
+        try:
+            exec(compile(ast.Module([s], []), str(path), "exec"), space)
+        except (NameError, ArithmeticError, TypeError, ValueError, AttributeError, IndexError) as e:
+            raise NaivError(f"the file cannot be loaded: {e}", hint="outside its functions, a file may only define constants made of numbers, texts and lists") from None
+
+    def lists(names):
+        return {m for n in names for m in same.get(n, {n}) if isinstance(space.get(m), (list, tuple))}
     for s in tree.body:
         if isinstance(s, (ast.Import, ast.ImportFrom)):
             names = [a.name for a in s.names] if isinstance(s, ast.Import) else [s.module]
             if not set(names) <= {"functools", "itertools", "math", "typing", "naiv", "__future__", "collections.abc"}:
                 raise NaivError(f"import of {', '.join(map(str, names))}", s.lineno, "a naiv program may only import functools, itertools, math and typing")
-            kept.append(s)
+            run(s)
         elif isinstance(s, ast.FunctionDef):
             s.strange = any(ast.unparse(d).split("(")[0].rpartition(".")[2] not in ("fast", "cache", "lru_cache") for d in s.decorator_list)
             s.decorator_list = []
+            s.early = {n: unread[n] for d in (*s.args.defaults, *s.args.kw_defaults) if d for n in names_in(d) & unread.keys()}
+            space.update({n: None for n in s.early})  # what it was is no longer true, and must not get into the defaults
+            run(s)
+            space[s.name]._naiv_tree = s
             kept.append(s)
             unread.pop(s.name, None)
             if s.strange:
-                lose({s.name}, s.lineno)
-        elif isinstance(s, (ast.Assign, ast.AnnAssign)) and s.value is not None and plain(s.value) and not (names_in(s.value) & unread.keys()):
-            kept.append(s)
-            new = written(s)
-            for n in new:
-                unread.pop(n, None)
-            group = set().union(new, *(same.get(n, {n}) for n in names_in(s.value) - {"math"}))
-            for n in group:
-                same[n] = group
-        elif not fast_again(s):  # not run, so nobody knows what the names it changes hold from here on
-            lose(written(s) | changed(s, functions), s.lineno)
-    try:
-        exec(compile(ast.Module(kept, []), str(path), "exec"), space)
-    except (NameError, ArithmeticError, TypeError, ValueError, AttributeError, IndexError) as e:
-        raise NaivError(f"the file cannot be loaded: {e}", hint="outside its functions, a file may only define constants made of numbers, texts and lists") from None
+                unread[s.name] = Unread(s.lineno)
+        elif isinstance(s, (ast.Assign, ast.AnnAssign)) and s.value is not None and plain(s.value) and not (read_in(s) & unread.keys()):
+            run(s)
+            unread = {n: x for n, x in unread.items() if n not in written(s)}
+            one_list(names_in(s) - {"math"})
+        elif not fast_again(s):
+            told, new, meddles = reached(s, functions, same)
+            unread |= dict.fromkeys(new | (lists(told | new) if meddles else set()), Unread(s.lineno))
+            one_list(told | new)
+    out = []
     for s in kept:
-        if isinstance(s, ast.FunctionDef) and inspect.isfunction(space.get(s.name)):
-            space[s.name]._naiv_tree = s
-    for s in kept:
-        if isinstance(s, ast.FunctionDef) and getattr(space[s.name], "_naiv_tree", None) is s:
+        function = space[s.name]
+        if getattr(function, "_naiv_tree", None) is s:
+            defaults = [*zip(reversed([*s.args.posonlyargs, *s.args.args]), reversed(s.args.defaults)), *((a, d) for a, d in zip(s.args.kwonlyargs, s.args.kw_defaults) if d)]
+            for a, d in defaults:  # a list that is a default changes with everything that stands for the same list
+                late = {n: unread[n] for n in names_in(d) & unread.keys() if isinstance(space.get(n), (list, tuple))} | {n: x for n, x in s.early.items() if n in names_in(d)}
+                for n, x in late.items():
+                    a.unread = f"the value of {n} (line {x.line}) is only known when the file runs"
             f = Fast.__new__(Fast)
-            functools.update_wrapper(f, space[s.name])
-            f.function, f.naive, f.programs, f.tree, f.signature = space[s.name], False, {}, s, inspect.signature(space[s.name])
+            functools.update_wrapper(f, function)
+            f.function, f.naive, f.programs, f.tree, f.signature = function, False, {}, s, inspect.signature(function)
             out.append(f)
-    space |= {n: x for n, x in unread.items() if n not in indirect or isinstance(space.get(n), (list, tuple))}
+    space |= unread
     return out
 
 
 def names_in(n):
     return {x.id for x in ast.walk(n) if isinstance(x, ast.Name)}
+
+
+def read_in(n):
+    return {x.id for x in ast.walk(n) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Load)}
 
 
 def fast_again(s):
@@ -429,7 +450,7 @@ def fast_again(s):
 
 
 def written(s):
-    """The names that a statement outside the functions of a file gives a value to, or may change."""
+    """The names that a statement gives another value to."""
     out = set()
     for n in ast.walk(s):
         if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -438,32 +459,87 @@ def written(s):
             out |= {(a.asname or a.name).partition(".")[0] for a in n.names}
         elif isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
             out.add(n.id)
-        elif isinstance(n, (ast.Subscript, ast.Attribute)) and (not isinstance(n.ctx, ast.Load) or isinstance(n, ast.Attribute)):
-            while isinstance(n, (ast.Subscript, ast.Attribute)):
-                n = n.value
-            if isinstance(n, ast.Name):
-                out.add(n.id)
+        elif isinstance(n, ast.Subscript) and not isinstance(n.ctx, ast.Load) and isinstance(n.value, ast.Name):
+            out.add(n.value.id)
     return out - {"math", "itertools", "functools", "typing"}
 
 
-def changed(s, functions):
-    """The names that a statement may change through the functions of the file that it calls."""
-    out, todo, seen = set(), [s], set()
+def reached(s, functions, same):
+    """What a statement that is not run may do: (the names that it can get at, those that it gives another value to, whether it may change a
+    list in place), all of this also through the functions of the file."""
+    told, new, meddles, todo, seen = set(), written(s), meddling(s), [s], set()
     while todo:
         n = todo.pop()
-        for x in ast.walk(n):
-            if isinstance(x, ast.Global):
-                out |= set(x.names)
-            if isinstance(x, ast.Call) and isinstance(x.func, ast.Name) and x.func.id in functions and x.func.id not in seen:
-                f = functions[x.func.id]
-                seen.add(f.name)
-                todo.append(f)
-                own = {n.id for n in ast.walk(f) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-                touched = set().union(*map(written, f.body)) - own
-                out |= touched
-                if touched & {a.arg for a in f.args.args}:  # it changes a list that it is given, which may be any that is mentioned here
-                    out |= names_in(s) | names_in(f)
-    return out
+        new |= {m for x in ast.walk(n) if isinstance(x, ast.Global) for m in x.names}
+        for name in names_in(n) - told:
+            told.add(name)
+            for m in same.get(name, {name}) & functions.keys() - seen:
+                seen.add(m)
+                todo.append(functions[m])
+                meddles |= meddling(functions[m])
+    return told - functions.keys(), new, meddles
+
+
+IN_PLACE = {"append", "extend", "insert", "remove", "pop", "clear", "sort", "reverse"}
+NEW = {"list", "sorted", "set", "dict", "int", "float", "str", "bool", "len", "abs", "round", "range"}
+
+
+def meddling(s):
+    """May a statement or function change a list that it has not made itself?"""
+    def new(e, deep):
+        """Is this made on the spot? deep: with nothing inside that may be a list from elsewhere."""
+        if isinstance(e, (ast.Constant, ast.Compare, ast.UnaryOp, ast.JoinedStr)):
+            return True
+        if isinstance(e, ast.Name):
+            return e.id in numbers
+        if isinstance(e, ast.BinOp):
+            lists = [x for x in (e.left, e.right) if isinstance(x, ast.List)]
+            return not deep or not isinstance(e.op, (ast.Add, ast.Mult)) or all(new(x, True) for x in (lists if lists and isinstance(e.op, ast.Mult) else (e.left, e.right)))
+        if isinstance(e, (ast.List, ast.Tuple)):
+            return not deep or all(new(x, True) for x in e.elts)
+        if isinstance(e, ast.ListComp):
+            return not deep or new(e.elt, True)
+        return isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id in NEW and (not deep or e.func.id not in ("list", "sorted", "set", "dict"))
+    values, others, numbers = {}, set(), set()  # name -> what it is given; names that come about in another way; those of whole numbers and floats
+    if isinstance(s, ast.FunctionDef):
+        numbers = {x.arg for x in ast.walk(s) if isinstance(x, ast.arg) and x.annotation and ast.unparse(x.annotation) in ("int", "float", "str", "bool")} \
+            | {x.target.id for x in ast.walk(s) if isinstance(x, (ast.For, ast.comprehension)) and isinstance(x.target, ast.Name) and ast.unparse(x.iter).startswith("range(")}
+        for x in ast.walk(s):
+            if isinstance(x, (ast.Assign, ast.AnnAssign)) and x.value is not None:
+                for t in x.targets if isinstance(x, ast.Assign) else [x.target]:
+                    if isinstance(t, ast.Name):
+                        values.setdefault(t.id, []).append(x.value)
+                    elif isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name):
+                        values.setdefault(t.value.id, []).append(ast.List([x.value], ast.Load()))
+                    else:
+                        others |= names_in(t)
+            elif isinstance(x, ast.AugAssign) and isinstance(x.target, ast.Name):
+                values.setdefault(x.target.id, []).append(ast.List([x.value], ast.Load()))
+            elif isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute) and isinstance(x.func.value, ast.Name):
+                values.setdefault(x.func.value.id, []).append(ast.List(x.args, ast.Load()))
+            elif isinstance(x, (ast.For, ast.comprehension)):
+                others |= names_in(x.target)
+            elif isinstance(x, ast.arg):
+                others.add(x.arg)
+            elif isinstance(x, (ast.Global, ast.Nonlocal)):
+                others |= set(x.names)
+            elif isinstance(x, (ast.With, ast.NamedExpr, ast.Match, ast.Try, ast.Lambda, ast.ClassDef)):
+                return True
+
+    def mine(e, deep):
+        while isinstance(e, ast.Subscript):
+            e, deep = e.value, True
+        return isinstance(e, ast.Name) and e.id not in others and e.id in values and all(new(v, deep) for v in values[e.id])
+    for x in ast.walk(s):
+        if isinstance(x, ast.AugAssign):
+            if not mine(x.target, False):
+                return True
+        elif isinstance(x, (ast.Subscript, ast.Attribute)) and not isinstance(x.ctx, ast.Load) or isinstance(x, ast.Attribute) and (x.attr in IN_PLACE or x.attr[:2] == "__"):
+            if not mine(x.value, False):
+                return True
+        elif isinstance(x, ast.Name) and x.id in ("setattr", "delattr", "exec", "eval", "globals", "locals", "vars"):
+            return True
+    return False
 
 
 def plain(n):

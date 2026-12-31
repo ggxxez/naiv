@@ -69,10 +69,11 @@ class Loops:
             scope[name] = ("gone", name)
         updates = {n: found for n, found in updates.items() if n in before and n not in self.overwritten}
         keys = {n: scope[n][1] for n in updates if before[n][0] == "array"}
-        done = self.settle_tables({keys[n]: updates[n] for n in keys}, {keys[n]: before[n] for n in keys})
+        # A loop that returns may do so before it has filled its tables, so what it reads from them is asked for entry by entry.
+        done = self.settle_tables({keys[n]: updates[n] for n in keys}, {keys[n]: before[n] for n in keys}, back is not None)
 
         def final(found):
-            return [self.with_tables(u, done) for u in found]
+            return [self.with_tables(u, done, piecemeal=back is not None) for u in found]
         for n in scope.keys() & before.keys():
             if n[0] != "#" and scope[n][0] == "busy" and scope[n] != before[n] and n not in updates:  # the loop never gets to the line that changes it
                 scope[n] = ("gone", n) if n in self.overwritten else before[n]
@@ -197,8 +198,7 @@ class Loops:
         """`break`: the loop runs up to and including the first step that reaches one."""
         found = [u for us in loop.updates.values() for u in us]
         depth = len(loop.binders)
-        flags = len(loop.updates) == 1 and all(u.kind == "any" for u in found) and len({u.value for u in found}) == 1
-        if flags and len(loop.stops) == 1 and any(u.conditions == loop.stops[0].conditions and len(u.binders) == depth for u in found):
+        if len(found) == len(loop.stops) == 1 and found[0].kind == "any" and found[0].conditions == loop.stops[0].conditions and len(found[0].binders) == depth:
             return  # `found = True; break`: later steps could only say the same again
         if len(loop.binders) != 1:
             self.fail(loop.node, "break in a loop over combinations")
@@ -213,6 +213,10 @@ class Loops:
             self.fail(loop.node, "break that depends on a table the loop is filling", "write it as a function that calls itself")
         tests = tuple(at(w, c) for c in conjuncts(substitute(test, turn)))
         end = ("reduce", "max" if down else "min", ((w, lo, hi),), tests, ("var", w) if down else ("add", ("var", w), ONE), lo if down else hi)
+        if outermost:  # one value for the whole loop: all that happens in it would repeat this otherwise
+            end = self.keep("end", (end, "int"))[0]
+            if end[0] == "var" and self.natural(lo):
+                self.naturals.add(end[1])
         new = (v, end, hi) if down else (v, lo, end)
         for name, us in loop.updates.items():
             loop.updates[name] = [u._replace(binders=(new, *u.binders[1:])) for u in us]
@@ -373,6 +377,8 @@ class Loops:
             if self.odd == 2 and not is_target(v.args[0]):
                 self.fail(s, "nan in the data, and a min or max whose first argument is the new value", f"write {v.func.id}({ast.unparse(target)}, ...)")
             value = self.expr(v.args[1] if is_target(v.args[0]) else v.args[0], scope)
+            if not is_target(v.args[0]) and self.may_be_nan(value):
+                value = ("sure", value[0]), "float"  # min(nan, best) is nan, and the next value takes its place
             return note(name, v.func.id, value if value[1] == "bool" else self.number(value, s), s, index)
         if isinstance(v, ast.Constant) and isinstance(v.value, bool) and index is None:
             return note(name, "any", (TRUE if v.value else FALSE, "bool"), s)
@@ -395,6 +401,15 @@ class Loops:
         if left == best:
             up = not up
         return target.id, "max" if up else "min", self.number(self.expr(v, scope), s)
+
+    def may_be_nan(self, value):
+        """Can this be a nan? An item of the data is one only if the data holds one, but inf - inf and the like come up by themselves."""
+        e, t = value
+        if t != "float" or e[0] in ("float_", "exact", "sure"):
+            return False
+        if e[0] == "var" or e[0] == "get" and self.unit.arrays[e[1]].kind == "input":
+            return self.odd == 2 or e[1] in self.unit.given
+        return e[0] != "float" or e[1] != e[1]
 
     # --- what a name holds after the loop -----------------------------------------------------------------------------
 
@@ -437,14 +452,14 @@ class Loops:
                 if t2 != out[1]:
                     self.fail(u.node, f"{name} mixes whole numbers and floats", "start it with a number of the same type")
                 # A nan is never less or more than anything, so it never replaces what was found before.
-                tests = (*u.conditions, ("feq", new, new)) if self.odd == 2 and t2 == "float" else u.conditions
+                tests = (*u.conditions, ("feq", new, new)) if self.may_be_nan((new, t2)) else u.conditions
                 best = ("reduce", kind, u.binders, tests, new, start)
                 out = (("f" if t2 == "float" else "") + kind + "2", start, best), t2
         out = (("ne", out[0], ZERO), "bool") if truths and kind != "sum" else out
         return self.keep(name, out) if outermost else out
 
-    def with_tables(self, u, done, leave=()):
-        """An update in which entries of tables filled by the same loop are read from the finished tables."""
+    def with_tables(self, u, done, leave=(), piecemeal=False):
+        """An update in which entries of tables filled by the same loop are read from the finished tables, or each asked for by itself."""
         def turn(e, ranges):
             if e[0] == "reduce":
                 _, kind, binders, conditions, value, default = e
@@ -464,6 +479,8 @@ class Loops:
                 self.fail(u.node, f"{said(name)} is read while the loop is still filling it", ORDER)
             array, (v, last, inner) = self.unit.arrays[made[1]], ready
             got = ("get", array.name, at)
+            if piecemeal and array.body[0] == "call" and array.body[2] == ("var", array.vars[0]):
+                got = ("call", array.body[1], at, *array.body[3:])
             if at == ("var", v):
                 if when < last or len(u.binders) > 1 and u.binders[1][0] in inner:  # an inner loop is still changing it
                     self.fail(u.node, f"{said(name)} is read before its entry is final", ORDER)
@@ -489,7 +506,7 @@ class Loops:
         conditions = tuple(turn(c, ranges) for c in u.conditions)
         return u._replace(binders=tuple(binders), conditions=conditions, value=turned(u.value), index=u.index and turn(u.index, ranges))
 
-    def settle_tables(self, updates, before):
+    def settle_tables(self, updates, before, piecemeal=False):
         """Lists changed by one loop: key -> (the new list, (loop variable, when an entry is final, the inner loops that change it) if later
         steps may read it)."""
         done, left = {}, dict(updates)
@@ -500,16 +517,16 @@ class Loops:
             free_ = [n for n, found in left.items() if not (reads(found) - {n}) & left.keys()]
             names = free_[:1] or list(left)
             for n in names:
-                left[n] = [self.with_tables(u, done, names) for u in left[n]]
+                left[n] = [self.with_tables(u, done, names, piecemeal) for u in left[n]]
             if len(names) > 1:
                 done |= self.fill(names, left, before)
             else:
-                done[names[0]] = self.settle_list(names[0], left[names[0]], before[names[0]])
+                done[names[0]] = self.settle_list(names[0], left[names[0]], before[names[0]], piecemeal)
             for n in names:
                 del left[n]
         return done
 
-    def settle_list(self, key, found, before):
+    def settle_list(self, key, found, before, piecemeal=False):
         old, name = self.unit.arrays[before[1]], said(key)
         found = [w._replace(value=self.number(w.value, w.node)) if w.value[1] == "bool" and w.kind in ("min", "max") else w for w in found]
         u = found[0]
@@ -529,7 +546,8 @@ class Loops:
             if not reads and empty:
                 return self.new_list(name, v, lo, hi, u.value, u.node), None
             return self.append(key, u, old), None
-        if reads or "set" in kinds or len(kinds) > 1:
+        same = all(w.binders[0] == (v, lo, hi) and w.index == ("var", v) for w in found) and not v.endswith("_down") and self.natural(lo)
+        if reads or "set" in kinds or len(kinds) > 1 or piecemeal and same:
             return self.fill([key], {key: found}, {key: before})[key]
         k = self.fresh("at")
         me = ("var", k)
@@ -546,12 +564,11 @@ class Loops:
             elif w.kind == "sum":
                 out = self.arithmetic("add", out, (("reduce", "sum", w.binders, hit, e, None), t), w.node)
             else:
-                tests = (*hit, ("feq", e, e)) if self.odd == 2 and t == "float" else hit
+                tests = (*hit, ("feq", e, e)) if self.may_be_nan((e, t)) else hit
                 out = (("f" if t == "float" else "") + w.kind + "2", out[0], ("reduce", w.kind, w.binders, tests, e, out[0])), t
         self.naturals.add(k)
         made = self.add_list(name, k, old.sizes[0], out, u.node)
         self.unit.arrays[made[1]].loops = max(len(w.binders) for w in found)
-        same = all(w.binders[0] == (v, lo, hi) and w.index == ("var", v) for w in found) and not v.endswith("_down") and self.natural(lo)
         return made, (v, max(w.when for w in found), self.inner_loops(found)) if same else None
 
     @staticmethod
@@ -650,7 +667,7 @@ class Loops:
                 if not alone:
                     if w.kind == "set":
                         self.fail(w.node, f"{said(name)} is overwritten in an inner loop", ORDER)
-                    if self.odd == 2 and t == "float" and w.kind != "sum":
+                    if w.kind != "sum" and self.may_be_nan((value, t)):
                         tests.append(("feq", value, value))
                     if w.kind == "sum" and t == "float":
                         new = ("reduce", "sum", tuple(inner), tuple(tests), value, out)

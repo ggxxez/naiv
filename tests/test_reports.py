@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from fuzz import same
 
-from naiv import NaivError, fast
+from naiv import NaivError, engine, fast
 from naiv.engine import Fast, load
 
 INF, NAN = float("inf"), float("nan")
@@ -154,6 +154,36 @@ AGREE = {
     "many_exceptions": ("def f(a): return sum(1 for x in a for y in a if x + y not in (" + ", ".join(map(str, range(25))) + "))", ([1, 30],)),
     "powers": ("def f(x): return x ** 2, x ** 0.5, x ** -1", (29.644859928700818,), (46.983701261441425,), (6.531690533727197,)),
     "whole_floats": ("def f(p, d):\n best = 0.0\n for x in p:\n  best = max(best, x)\n return best, max(p, default=0.0) + d", ([3.0, 4.0], 1.0)),
+    # what is only half made when something else needs it
+    "asked_before_its_size": ("import functools\ndef f(a, b):\n @functools.cache\n def ways(i): return 1 if i <= 0 else (i + sum(ways(j) for j in range(i))) % 1000\n top = max(b)\n return ways(1), ways(top), [ways(x) for x in a]", ([200], [4])),
+    "asked_before_its_end": ("import functools\ndef f(a, b, c):\n @functools.cache\n def rise(i): return 1 + max((rise(j) for j in range(i) if a[j] < a[i]), default=0)\n last = max(c)\n return rise(0), rise(last), [rise(i) for i in b]",
+                             ([i * 7919 % 1000 for i in range(300)], [290, 200, 250], [3, 5])),
+    "fed_with_its_results": ("import functools\ndef f(a, k):\n @functools.cache\n def step(i): return 1 if i <= 0 else (i + sum(step(j) for j in range(i))) % 100\n once = [step(x) for x in a if x > k]\n twice = [step(x) for x in once]\n"
+                             " return twice, [step(x) for x in twice]", ([5, 9, 150], 3), ([5, 150], 0), ([5], 9)),
+    "fed_with_all_its_results": ("import functools\ndef f(a):\n @functools.cache\n def step(i): return 1 if i <= 0 else (i + sum(step(j) for j in range(i))) % 200\n once = [step(x) for x in a]\n twice = [step(x) for x in once]\n"
+                                 " return twice, [step(x) for x in twice]", ([7, 90, 20] * 70,), ([99, 3] * 50,), ([],)),
+    "length_so_far": ("import functools\ndef f(a, b):\n @functools.cache\n def g(i):\n  if i < 0:\n   return 0\n  return (g(i - 1) + max((b[j] for j in range(i)), default=0)) % 10\n once = [g(q) for q in a if q > 2]\n"
+                      " return once, g(len(once)), [max((b[j] for j in range(i)), default=0) for i in range(len(once) + 1)]", ([80, 5, 90], [i * 7 % 11 for i in range(100)])),
+    "half_an_item": ("def f(a, c): return [sum(a[i] + 10 // c[j] for j in range(i + 1, len(a)) if a[j] < a[i]) for i in range(len(a))]", ([1, 2, 3, 4, 5, 6], [1, 0, 1, 1, 1, 1])),
+    "half_an_item_outside": ("def f(a, p): return [sum(a[i] - a[p[j]] for j in range(i + 1, len(a)) if a[j] < a[i]) for i in range(len(a))]", ([1, 2, 3, 4, 5, 6], [1, 9, 1, 1, 1, 1])),
+    "made_on_the_way": ("import functools\ndef f(a, p):\n n = len(a)\n @functools.cache\n def whole(i):\n  @functools.cache\n  def best(j): return 0 if j < 0 else (best(j - 1) + whole(p[j])) % 10\n  @functools.cache\n"
+                        "  def area(j): return 0 if j <= 0 else (area(j - 1) + max(sum(best(q) for q in range(u)) - a[u] for u in range(j))) % 1000\n"
+                        "  return (a[i] + max((sum(best(q) for q in range(u)) - a[u] for u in range(i)), default=0) + area(i)) % 1000\n return whole(n - 1)", *(([i * 7 % 11 for i in range(n)], list(range(n))) for n in (9, 15, 21))),
+    "tested_before_a_range": ("def f(a, x, k):\n n = len(a)\n low = x[-1]\n c = 0\n for i in range(n):\n  if a[i] > 3:\n   break\n  low -= 1.5\n  c = c + a[i + k]\n"
+                              " return sum(low for q in range(n) if c == a[0 - n] for day in range(1, n) if c >= n)", ([3, 1, 1], [1.5], 0), ([3], [1.5], 0), ([4], [1.5], 3)),
+    # a flag that is set in two places
+    "flag_in_two_places": ("def f(a):\n found = False\n for i in range(1000):\n  if i == len(a):\n   found = True\n   break\n  if a[i] == 5:\n   found = True\n return found", ([1, 2],), ([],), ([5],)),
+    "flag_in_two_places_ahead": ("def f(a):\n found = False\n for i in range(len(a)):\n  if a[i] == 0:\n   found = True\n   break\n  if a[i + 1] == 5:\n   found = True\n return found", ([0, 1],), ([1, 0],), ([4, 5, 0],)),
+    # a nan that the program makes itself
+    "smallest_step": ("def f(x):\n best = 5.0\n for i in range(1, len(x)):\n  best = min(best, x[i] - x[i - 1])\n return best", ([INF, INF, 3.0, 4.0],), ([INF, INF],)),
+    "largest_step": ("def f(x):\n best = 0.0\n for i in range(1, len(x)):\n  d = x[i] - x[i - 1]\n  if d > best:\n   best = d\n return best", ([INF, INF, 3.0, 4.0],), ([1.0, 3.0],)),
+    "largest_step_so_far": ("def f(x):\n t = [0.0] * len(x)\n for i in range(len(x)):\n  for j in range(i):\n   t[i] = max(t[i], x[i] - x[j])\n return t", ([INF, INF, 3.0, INF],)),
+    "too_large_a_product": ("def f(x):\n best = 0.0\n for v in x:\n  best = max(best, v * 1e300 * 1e300 - v * 1e300 * 1e300)\n  best = max(best, v)\n return best", ([1.0, 2.0],)),
+    "missing_values": ("import math\nMISSING = math.nan\ndef f(x):\n y = [MISSING if v < 0 else v for v in x]\n best = 100.0\n for v in y:\n  if v < best:\n   best = v\n return best", ([-1.0, 7.0, 3.0],), ([-1.0],)),
+    # different letters in a slice
+    "letters_in_slices": ("def f(s): return [[len(set(s[i:j])) for j in range(len(s) + 1)] for i in range(len(s) + 1)]", ("abcab",), ("aab",)),
+    "numbers_in_slices": ("def f(a, k): return [len(set(a[i - k:i + 1])) for i in range(len(a))]", ([1, 2, 1, 3, 3], 2), ([1, 2, 1, 3, 3], -1), ([1, 2, 1], 5)),
+    "floats_in_slices": ("def f(x, k): return [len(set(x[i:i + k])) for i in range(len(x))]", ([1.0, 2.5, 1.0, 0.0, -0.0], 3)),
 }
 
 MAY_REFUSE = {
@@ -190,6 +220,9 @@ MAY_REFUSE = {
     "own_nan_in_list": ("def f(x):\n b = [v * 10 - v * 10 for v in x]\n return b[1] in b, b.count(b[1])", ([1.0, 1e308],)),
     "too_large": ("def f(a): return [x < 10**19 for x in a]", ([1, 2],)),
     "exact": ("def f(a, b): return sum(1 for x in a for y in b if x == y)", ([2**53 + 1], [2.0**53])),
+    "whole_numbers_for_floats": ("def f(x: list[float]):\n t = 0\n for v in x:\n  t += v\n return t", ([2**53 - 1, 4, 1 - 2**53],), ([2**53, 1],), ([1, 2],)),
+    "whole_numbers_for_floats_by_recursion": ("def f(x: list[float]):\n def g(i): return 0 if i < 0 else g(i - 1) + x[i]\n return g(len(x) - 1)", ([2**53, 1, 1, -2**53],), ([4, 5],)),
+    "new_value_first": ("def f(x):\n best = 5.0\n for i in range(1, len(x)):\n  best = min(x[i] - x[i - 1], best)\n return best", ([INF, INF],), ([INF, INF, 3.0],), ([1.0, 3.0],)),
 }
 
 
@@ -205,11 +238,11 @@ def made(source):
     return f
 
 
-@pytest.fixture(params=["patient", "eager"])
+@pytest.fixture(params=["patient", "eager", "nervous"])
 def way(request, monkeypatch):
-    """Run a test twice: as it is, and with every faster way started at once."""
-    if request.param == "eager":
-        monkeypatch.setenv("NAIV_OPT", "-O0 -DPATIENCE=0")
+    """Run a test three times: as it is, with every faster way started at once, and with each of them given up after a few steps."""
+    if request.param != "patient":
+        monkeypatch.setenv("NAIV_OPT", "-O0 -DPATIENCE=0" + (" -DALLOWANCE=0.005" if request.param == "nervous" else ""))
 
 
 @pytest.mark.parametrize("name", AGREE)
@@ -579,6 +612,8 @@ def test_many_cases():
     pairs = "".join(f"  if x == {i} and y > {i % 7}:\n   continue\n  if x > {i * 3} and y < {i}:\n   c += {i}\n" for i in range(24))
     h = made(f"def f(a, b):\n c = 0\n for x, y in zip(a, b):\n{pairs} return c")
     assert h([1, 9], [2, 3]) == h.function([1, 9], [2, 3])
+    exits = made("def f(a, b, k):\n for i in range(len(a)):\n  if a[i] == k:\n   break\n  for j in range(i):\n   if a[j] + b[i] == k:\n    return j\n   if a[j] == b[i]:\n    break\n   if a[j] > b[i]:\n    return i\n return 0")
+    assert [exits([3, 1, 4, 1, 5], [2, 7, 1, 8, 2], k) for k in (60, 5, 4)] == [exits.function([3, 1, 4, 1, 5], [2, 7, 1, 8, 2], k) for k in (60, 5, 4)]
     assert time.perf_counter() - start < 30
 
 
@@ -605,6 +640,13 @@ def test_constants_that_change_their_type_or_hold_a_nan():
         sorted_constants()
 
 
+def test_too_large_a_program(monkeypatch):
+    """If the faster way takes too much C, the loops stay as they are written."""
+    monkeypatch.setattr(engine, "LARGEST", 1)
+    f = made("def f(a): return [sum(1 for y in a[:i] if y < x) for i, x in enumerate(a)]")
+    assert f([3, 1, 2, 5]) == [0, 0, 1, 3] and f.program([3, 1]).report()["runs_in"] == "n^2"
+
+
 def test_too_large_a_list(monkeypatch, tmp_path):
     f = made("def f(m):\n t = [[j for j in range(m)] for i in range(4)]\n return t[0][0]")
     assert f(5) == 0
@@ -622,6 +664,22 @@ CHANGED = {
     "defined_under_if": "def g(x: int) -> int: return x\nif True:\n    def g(x: int) -> int: return x + 1\ndef f(x: int) -> int: return g(x)\n",
     "decorated": "def twice(g): return lambda x: 2 * g(x)\n@twice\ndef g(x: int) -> int: return x\ndef f(x: int) -> int: return g(x)\n",
     "not_main": "K = 1\nif __name__ != '__main__': K = 7\ndef f(x: int) -> int: return x * K\n",
+    "over_its_rows": "GRID = [[1, 2], [3, 4]]\nfor row in GRID:\n    row[0] *= 10\ndef f(i: int) -> int: return GRID[i % 2][0]\n",
+    "over_its_numbered_rows": "GRID = [[1, 2], [3, 4]]\nfor i, row in enumerate(GRID): row[0] = i\ndef f(i: int) -> int: return GRID[i % 2][0]\n",
+    "over_two_lists": "A = [3, 1]\nB = [5, 2]\nfor t in (A, B):\n    t.sort()\ndef f(i: int) -> int: return A[i % 2] + B[i % 2]\n",
+    "name_in_a_function": "K = [1, 2]\ndef setup():\n    t = K\n    t.append(5)\nsetup()\ndef f(x: int) -> int: return x + sum(K)\n",
+    "returned_list": "K = [1, 2]\ndef get(): return K\nget().append(4)\ndef f(x: int) -> int: return x + sum(K)\n",
+    "mapped": "K = [1, 2]\ndef put(t): t += [5]\nlist(map(put, [K]))\ndef f(x: int) -> int: return x + sum(K)\n",
+    "second_name_of_a_function": "K = [1, 2]\ndef put(t): t[0] = 9\ng = put\ng(K)\ndef f(x: int) -> int: return x + sum(K)\n",
+    "changed_twice": "K = [1, 2]\nK.append(3)\nK[0] = 5\ndef f(x: int) -> int: return x + sum(K)\n",
+    "by_name": "K = [1, 2]\ndef put(*, t): t.append(5)\nput(t=K)\ndef f(x: int) -> int: return x + sum(K)\n",
+    "method_of_list": "K = [1, 2]\nlist.append(K, 7)\ndef f(x: int) -> int: return x + sum(K)\n",
+    "lambda": "K = [1, 2]\n(lambda t: t.append(3))(K)\ndef f(x: int) -> int: return x + sum(K)\n",
+    "in_a_class": "K = [1, 2]\nclass C:\n    k = K\nC.k.append(3)\ndef f(x: int) -> int: return x + sum(K)\n",
+    "inside_a_list": "K = [1, 2]\ndef put():\n    t = [K]\n    t[0] += [5]\nput()\ndef f(x: int) -> int: return x + sum(K)\n",
+    "default": "RATE = 1\nRATE += 4\ndef f(x: int, rate: int = RATE) -> int: return x * rate\n",
+    "default_list": "K = [1]\ndef f(x: int, k: list[int] = K) -> int: return x * sum(k)\nK.append(4)\n",
+    "index": "LAST = 0\nK = [1, 2]\nLAST += 1\nK[LAST] = 5\ndef f(x: int) -> int: return x * K[0]\n",
 }
 
 
@@ -653,5 +711,13 @@ def test_loading_files(tmp_path):
     file.write_text("RATES = [3, 5]\nBASE = RATES[0] + max(RATES)\nRATES.append(4)\ndef f(a: list[int]):\n    return a[0] * BASE\ndef g(a: list[int]):\n    return a[0] in RATES\n")
     f, g = load(file)
     assert f([2]) == 16
+    # What a function makes for itself it may change, and a number stays what it was.
+    file.write_text("K = [1, 2]\nN = 3\ndef squares(n: int) -> list[int]:\n    out = [0] * n\n    for i in range(n):\n        out[i] += i * i\n    return out\n"
+                    "print(squares(N), K)\nK2 = K\nK2.append(N)\ndef f(x: int, n: int = N) -> int: return x * N + n\nN2 = N + 1\ndef g(x: int) -> int: return x * N2\n")
+    assert load(file)[1](10) == 33 and load(file)[2](10) == 40 and load(file)[0](3) == [0, 1, 4]
+    file.write_text("K = [1, 2]\ndef squares(n: int) -> list[int]:\n    out = [0] * n\n    for i in range(n):\n        out[i] += i * i\n    return out\nprint(squares(3), K)\ndef f(x: int) -> int: return x * sum(K)\n")
+    assert load(file)[1](10) == 30
+    file.write_text("RATES = [3, 5]\nBASE = RATES[0] + max(RATES)\nRATES.append(4)\ndef f(a: list[int]):\n    return a[0] * BASE\ndef g(a: list[int]):\n    return a[0] in RATES\n")
+    f, g = load(file)
     with pytest.raises(NaivError, match=r"the value of RATES \(line 3\)"):
         g([4])

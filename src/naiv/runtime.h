@@ -17,16 +17,30 @@ typedef double f64;
 #define I64_MIN INT64_MIN
 #define I64_MAX INT64_MAX
 
-/* How long to go on with the loops as they are written before anything is built. The tests make it shorter, down to nothing. */
+/* How long to go on with the loops as they are written before anything is built, and how long that may take then, as a part of what the
+   loops have taken so far. The tests make both shorter, down to nothing. */
 #ifndef PATIENCE
 #define PATIENCE 1
 #endif
+#ifndef ALLOWANCE
+#define ALLOWANCE 1
+#endif
 #define patience(x) ((i64)((f64)(x) * PATIENCE))
+#define allowance(x) ((i64)((f64)(x) * ALLOWANCE))
 
 /* Why a value could not be computed. Python would raise the same kind of error. */
 enum { OK, E_INDEX, E_ZERO, E_OVERFLOW, E_EMPTY, E_DEPTH, E_MEMORY, E_ORDER, E_ODD, E_FLOAT, E_ROOT, E_LARGE,
-       E_LATER /* not known yet while a table is being filled */, E_BUDGET /* it is time to fill the table */, E_NAN };
+       E_LATER /* not known yet while a table is being filled */, E_BUDGET /* it is time to fill the table */, E_NAN,
+       E_ABSENT /* not made yet, or being made right now */, E_STOP /* something made ahead of time takes too long */ };
+/* Reasons that say nothing about the value itself: it can be asked for again later. */
+#define passes(code) ((code) == E_LATER || (code) == E_BUDGET || (code) == E_ABSENT || (code) == E_STOP)
 static int error;
+/* Every step of a loop counts. What is made ahead of time may cost no more than a few times what the loops as they are written have taken, so
+   it has to stop at a certain step. nested: steps of the functions that the present one has called; made: how many values and lists are there. */
+static i64 ticks, until, nested, made;
+/* The step at which something that may take this many has to stop. */
+static i64 span(i64 low, i64 high) { return high <= low ? 0 : (u64)high - (u64)low > (u64)I64_MAX ? I64_MAX : high - low; }
+static i64 ahead(i64 steps) { return steps > until - ticks ? until : ticks + steps; }
 static i64 depth, deepest, limit, fallbacks, items; /* calls inside one another, how many there may be, and how many for now; numbers in the data */
 static int filling, stack_bits;
 static const void *spent; /* the function that has been asked often enough */
