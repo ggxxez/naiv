@@ -171,6 +171,8 @@ AGREE = {
                         "  return (a[i] + max((sum(best(q) for q in range(u)) - a[u] for u in range(i)), default=0) + area(i)) % 1000\n return whole(n - 1)", *(([i * 7 % 11 for i in range(n)], list(range(n))) for n in (9, 15, 21))),
     "tested_before_a_range": ("def f(a, x, k):\n n = len(a)\n low = x[-1]\n c = 0\n for i in range(n):\n  if a[i] > 3:\n   break\n  low -= 1.5\n  c = c + a[i + k]\n"
                               " return sum(low for q in range(n) if c == a[0 - n] for day in range(1, n) if c >= n)", ([3, 1, 1], [1.5], 0), ([3], [1.5], 0), ([4], [1.5], 3)),
+    "tested_before_its_loop": ("def f(a, x, k):\n m = 0\n low = 0.0\n for z in a:\n  m += z % 2\n  low += x[-1]\n c = 0\n for y in x[-1:]:\n  for z in a[-2:]:\n   if m == 0:\n    c += max((k for v in x if low == 4.0 or 2.0 > k), default=0)\n return c, low",
+                               ([2, 4], [-0.5, 2.0], 3), ([2, 3], [-0.5, 2.0], 3), ([], [1.0], 1)),
     # a flag that is set in two places
     "flag_in_two_places": ("def f(a):\n found = False\n for i in range(1000):\n  if i == len(a):\n   found = True\n   break\n  if a[i] == 5:\n   found = True\n return found", ([1, 2],), ([],), ([5],)),
     "flag_in_two_places_ahead": ("def f(a):\n found = False\n for i in range(len(a)):\n  if a[i] == 0:\n   found = True\n   break\n  if a[i + 1] == 5:\n   found = True\n return found", ([0, 1],), ([1, 0],), ([4, 5, 0],)),

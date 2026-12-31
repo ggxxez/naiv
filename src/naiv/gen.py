@@ -353,9 +353,10 @@ class Gen:
                 if not tests:
                     return self.wants(body, have, late)
                 (test, sure), *more = tests
-                if not sure:
-                    late.update(names_of(self.wants(test, set(have), late)))
-                first = self.wants(test, have, late) if sure else []
+                if not sure:  # it cannot be made in advance, nor can anything be made that depends on how it turns out
+                    late.update(names_of(self.wants(test, set(have), late)), names_of(after(more, set(have))))
+                    return []
+                first = self.wants(test, have, late)
                 return first + self.under(test, after(more, set(have)), [], have, late)
             return after(self.order(binders, conditions), have) + (self.under(None, self.wants(default, set(have), late), [], have, late) if default else [])
         return [w for x in children(e) for w in self.wants(x, have, late)]
@@ -363,18 +364,16 @@ class Gen:
     @staticmethod
     def order(binders, conditions):
         """What `loop` tests one after the other: (test, whether it is certain that it comes in this place)."""
-        out, waiting, later = [], list(conditions), {b[0] for b in binders}
+        out, waiting, later, sure = [], list(conditions), {b[0] for b in binders}, True
         while waiting and home(waiting[0]) is not None and home(waiting[0]) not in later and not free(waiting[0]) & later:
             out.append((waiting.pop(0), True))
         for v, lo, hi in binders:
             out.append((("lt", lo, hi), True))
             later -= {v}
             while waiting and not free(waiting[0]) & later and (not later or home(waiting[0]) not in (None, *later)):
-                out.append((waiting.pop(0), True))
-        # From the first one on whose place is not known, any of them may come earlier.
-        first = next((k for k, c in enumerate(conditions) if home(c) is None and len(binders) > 1), len(conditions))
-        unsure = list(conditions[first:])
-        return [(t, sure and t not in unsure) for t, sure in out]
+                out.append((waiting.pop(0), sure))
+            sure = sure and not (waiting and not free(waiting[0]) & later)  # from here on `loop` may make a harmless test before its time
+        return out
 
     def under(self, test, yes, no, have, late):
         """What is needed only if a test holds, or only if it does not."""
