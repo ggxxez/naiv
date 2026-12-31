@@ -130,8 +130,10 @@ def plain_python(value):
 
 def tree_of(function):
     """The definition of a function, always the same object, with the line numbers of its file. None if it cannot be read."""
+    if hasattr(function, "__wrapped__"):  # a wrapper does more than the source it shows
+        return None
     tree = getattr(function, "_naiv_tree", None)
-    if tree is None and not hasattr(function, "__wrapped__"):  # a wrapper does more than the source it shows
+    if tree is None:
         try:
             tree = ast.parse(textwrap.dedent(inspect.getsource(function))).body[0]
         except (OSError, TypeError, SyntaxError, IndexError):
@@ -403,7 +405,9 @@ def plain(n):
     if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mult) and (isinstance(n.left, (ast.List, ast.Tuple)) or isinstance(n.right, (ast.List, ast.Tuple))):
         return all(plain(x) for x in (n.left, n.right)) and any(isinstance(x, ast.Constant) and isinstance(x.value, int) and x.value <= 10**6 for x in (n.left, n.right))
     if isinstance(n, ast.Call):
-        return isinstance(n.func, ast.Name) and n.func.id == "float" and all(isinstance(a, ast.Constant) for a in n.args) and not n.keywords
+        return isinstance(n.func, ast.Name) and n.func.id in ("float", "int", "len", "min", "max", "sum", "abs", "sorted", "list") and all(map(plain, n.args)) and not n.keywords
+    if isinstance(n, ast.Subscript):
+        return plain(n.value) and plain(n.slice)
     if isinstance(n, ast.Attribute):
         return isinstance(n.value, ast.Name) and n.value.id == "math"
     return isinstance(n, (ast.Constant, ast.Name, ast.UnaryOp, ast.BinOp, ast.List, ast.Tuple)) and all(plain(x) for x in ast.iter_child_nodes(n) if isinstance(x, ast.expr))

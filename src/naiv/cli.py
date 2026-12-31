@@ -12,6 +12,7 @@ from importlib.resources import files
 from .ask import questions, spoken
 from .core import NaivError
 from .engine import load, written_type
+from .front import Unread
 from .reference import python
 
 
@@ -47,7 +48,7 @@ def examine(f, cases=60, seed=0):
     """Compile one function, compare it with Python, and describe it."""
     out = {"function": f.tree.name, "line": f.tree.lineno}
     if problem := unusual(f):
-        return out | {"ok": False, "problem": problem, "hint": "annotate every parameter, for example a: list[int]"}
+        return out | {"ok": False, "problem": problem, "hint": "write the value out as numbers, texts and lists" if "only known" in problem else "annotate every parameter, for example a: list[int]"}
     r, right, compared, program = random.Random(seed), python(f), 0, None
     try:
         for k in range(cases):
@@ -81,6 +82,10 @@ def unusual(f):
     """Why random arguments cannot be made up for a function, or None."""
     if f.tree.args.kwonlyargs or f.tree.args.vararg or f.tree.args.kwarg or f.tree.args.posonlyargs:
         return "only plain parameters are supported"
+    for n in ast.walk(f.tree):
+        value = f.function.__globals__.get(n.id) if isinstance(n, ast.Name) else None
+        if isinstance(value, Unread):
+            return f"the value of {n.id} (line {value.line}) is only known when the file runs, and naiv does not run it"
     missing = [a.arg for a in f.tree.args.args if sample(a.annotation, random.Random(0), 2) is None]
     return f"parameter {missing[0]} has no type that naiv knows" if missing else None
 

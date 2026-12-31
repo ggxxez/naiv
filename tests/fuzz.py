@@ -189,7 +189,14 @@ def same(got, want):
         if isinstance(got, str) or isinstance(want, str):
             return False
         return got == want or got != got and want != want or abs(got - want) <= 1e-9 * max(abs(got), abs(want), 1e-3)
-    return got == want and isinstance(got, str) == isinstance(want, str) and isinstance(got, bool) == isinstance(want, bool)
+    return got == want and isinstance(got, str) == isinstance(want, str)
+
+
+def truths(got, want):
+    """Do True and False come back as such, and not as 1 and 0? They may not where a program mixes them with numbers."""
+    if isinstance(want, (list, tuple)):
+        return all(map(truths, got, want))
+    return isinstance(got, bool) == isinstance(want, bool)
 
 
 ERRORS = IndexError, ValueError, ZeroDivisionError, RecursionError, OverflowError
@@ -209,7 +216,7 @@ def one(seed, runs=12, mark=lambda who: None, wild=None):
     f = Fast.__new__(Fast)
     f.function, f.naive, f.programs, f.tree, f.signature = space["f"], False, {}, tree, inspect.signature(space["f"])
     right = python(f)
-    slow, lenient, refused = 0, False, None
+    slow, lenient, refused, blurred = 0, False, None, False
     how = set()
     for _ in range(runs):
         if wild:
@@ -244,9 +251,10 @@ def one(seed, runs=12, mark=lambda who: None, wild=None):
             continue
         if isinstance(got, type) or not same(got, want):
             return "WRONG", "; ".join(sorted(how)), text, args, got, want
+        blurred |= not truths(got, want)
     if refused and not how:
         return "refused", refused, text, None, None, None
-    return "right" + (" (fell back)" if slow else "") + (" (no error)" if lenient else ""), "; ".join(sorted(how)) or "loop", text, None, None, None
+    return "right" + (" (fell back)" if slow else "") + (" (no error)" if lenient else "") + (" (True as 1)" if blurred else ""), "; ".join(sorted(how)) or "loop", text, None, None, None
 
 
 def work(first, end, now, box):

@@ -846,6 +846,8 @@ class Front(Loops):
             return self.unit.arrays[a].sizes[len(at)], INT
         if len(n.args) != 1:
             self.fail(n, f"{name} with {len(n.args)} arguments")
+        if name == "bool":
+            return self.holds(n.args[0], scope), BOOL
         e, t = self.expr(n.args[0], scope)
         if name == "ord" and t == TEXT:
             self.fail(n, "ord", "compare characters directly")
@@ -854,8 +856,8 @@ class Front(Loops):
             return ("fabs" if t == FLOAT else "abs", e), t
         if name == "float":
             return (e if t == FLOAT else ("float_", e)), FLOAT
-        if name in ("int", "bool") and t == INT:
-            return (e, INT) if name == "int" else (("ne", e, ZERO), BOOL)
+        if name == "int" and t == INT:
+            return e, INT
         if name == "sqrt":
             return ("sqrt", e if t == FLOAT else ("float_", e)), FLOAT
         self.fail(n, f"{name} of a float")
@@ -985,8 +987,9 @@ class Front(Loops):
         variables = tuple(self.fresh(a.arg) for a in f.args.args)
         table = Array(self.fresh(name), BOOL, [], "function", variables, shown=name, line=f.lineno)
         self.unit.arrays[table.name] = table
-        # What it returns may depend on what it returns: a truth value if that fits, else a whole number, else a float.
-        for _ in range(4):
+        # What it returns may depend on what it returns: a truth value if that fits, else a whole number, else a float; or a text.
+        refused = None
+        for _ in range(5):
             mark = self.mark()
             self.recursive.setdefault(id(f), []).append((around, table))
             inner = self.enter(f, home)
@@ -996,9 +999,12 @@ class Front(Loops):
                 out = self.value(f.body, inner, f)
                 if not self.scalar(out):
                     self.fail(f, f"{name} calls itself and returns a list or several values", "it must return one number, text or truth value")
-            except NaivError:
+            except NaivError as e:
                 self.back_to(mark)
-                raise
+                if refused or table.type != BOOL:
+                    raise refused or e from None
+                refused, table.type = e, TEXT
+                continue
             body, t = out
             if t == table.type:
                 break
