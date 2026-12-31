@@ -308,7 +308,7 @@ class Gen:
         self.put(f"i128 {t} = {amount};")
         for x in (factor, outer):
             if x is not None and x != ONE:
-                self.put(f"if (__builtin_mul_overflow({t}, (i128){self.ex(x, context)}, &{t})) goto {self.label};")
+                self.put(f"if (wide_product({t}, {self.ex(x, context)}, &{t})) goto {self.label};")
         self.put(f"if (__builtin_add_overflow({total.name}, {t}, &{total.name})) goto {self.label};")
 
     def merge(self, total, part):
@@ -333,7 +333,7 @@ class Gen:
         if total.kind == "any":
             self.put(f"if ({' && '.join(names)}) {total.name} = 1;")
         elif total.kind == "sum":
-            self.put(f"i128 {t} = {names[0]};", *(f"if (__builtin_mul_overflow({t}, {n}, &{t})) goto {self.label};" for n in names[1:]))
+            self.put(f"i128 {t} = {names[0]};", *(f"if (wide_product({t}, {n}, &{t})) goto {self.label};" for n in names[1:]))
             self.put(f"if (__builtin_add_overflow({total.name}, {t}, &{total.name})) goto {self.label};")
         else:
             self.put(f"if ({' && '.join(n + '_any' for n in names)}) {{", f"i64 {t} = {names[0]};",

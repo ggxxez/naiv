@@ -39,6 +39,18 @@ static f64 ratio(i64 a, i64 b) {
   return (a < 0) != (b < 0) ? -r : r;
 }
 
+/* a * b in 128 bits. Returns 1 if it does not fit. (On some processors clang calls a function for this that is not always there.) */
+static int wide_product(i128 a, i128 b, i128 *out) {
+  if (a == (i64)a && b == (i64)b) { *out = a * b; return 0; }
+  unsigned __int128 x = a < 0 ? -(unsigned __int128)a : (unsigned __int128)a, y = b < 0 ? -(unsigned __int128)b : (unsigned __int128)b;
+  u64 xh = x >> 64, yh = y >> 64;
+  if (xh && yh) return 1;
+  unsigned __int128 across = (unsigned __int128)xh * (u64)y + (unsigned __int128)yh * (u64)x, low = (unsigned __int128)(u64)x * (u64)y, all = low + (across << 64);
+  if (across >> 64 || all < low || all > ((unsigned __int128)1 << 127) - ((a < 0) == (b < 0))) return 1;
+  *out = (a < 0) != (b < 0) ? (i128)-all : (i128)all;
+  return 0;
+}
+
 static i64 floor_div(i64 a, i64 b) { i64 q = a / b; return q - ((a % b != 0) && ((a < 0) != (b < 0))); }
 static i64 floor_mod(i64 a, i64 b) { i64 r = a % b; return r + ((r != 0 && ((r < 0) != (b < 0))) ? b : 0); }
 
