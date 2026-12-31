@@ -441,7 +441,7 @@ class Gen:
         elif total.type == FLOAT and total.kind == "sum":
             self.add(total, p)
             if part.exact:
-                self.add(total, f"{p}_c")
+                self.add(total, f"(isfinite({p}_c) ? {p}_c : 0)")  # as Python does when a sum has grown to infinity
         elif total.kind == "sum":
             self.put(f"if (__builtin_add_overflow({n}, {p}, &{n})) goto {self.label};")
         else:

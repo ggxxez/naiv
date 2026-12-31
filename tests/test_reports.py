@@ -149,6 +149,7 @@ AGREE = {
     "sums_with_a_choice": ("def f(a, k): return [max(sum(a[q] for q in range(max(0, u - len(a) // k) if k else 0, u)) for u in range(i + 1)) for i in range(len(a))]", ([3, 1, 4], 0), ([3, 1, 4, 1, 5], 2)),
     "amounts_that_cancel": ("def f(t, x, k): return [sum(x[j] for j in range(len(t)) if abs(t[j] - t[i]) <= k) for i in range(len(t))], [sum(x[j] for j in range(len(t)) if t[j] != t[i]) for i in range(len(t))]", ([1, 2, 3], [1e9, 0.1, -1e9], 1), ([1, 1, 2], [1e16, 1.0, -1e16], 1)),
     "own_float_results": ("def f(a, n):\n def t(i): return a[i] if i < 3 else sum(t(j) for j in range(i))\n return t(n)", ([1e16, 1.0, -1e16], 16), ([1e16, 1.0, -1e16], 20)),
+    "grows_to_infinity": ("def f(w, d): return sum(d for i in range(len(w)) for j in range(0, len(w), 2) if w[i] == w[j]), [sum(d for j in range(i)) for i in range(len(w))]", (["bee", "b", "ant"], 1e308), (["b"], 1e308)),
     "nan_on_the_way": ("def f(a, w): return [min((w[j] * (float('inf') if a[j] > 9 else 1.0) for j in range(len(a)) if a[j] > y), default=0.0) for y in a]", ([1.0, 10.0, 2.0], [5.0, 0.0, 3.0])),
     "many_exceptions": ("def f(a): return sum(1 for x in a for y in a if x + y not in (" + ", ".join(map(str, range(25))) + "))", ([1, 30],)),
     "powers": ("def f(x): return x ** 2, x ** 0.5, x ** -1", (29.644859928700818,), (46.983701261441425,), (6.531690533727197,)),

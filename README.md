@@ -68,7 +68,7 @@ What naiv gives you is most of that speed without anyone having to write or read
 Whenever Python gives an answer, naiv gives the same one, or refuses the program with a line number and a reason. That is tested, not proved:
 
 - `tests/fuzz.py` writes random programs of two kinds, those that naiv takes apart and those that people write, and compares naiv with Python on random data. The last
-  long run tried **17,882 programs** on up to 12 inputs each and found no wrong answer.
+  long run tried **22,600 programs** on up to 12 inputs each and found no wrong answer.
 - Random programs only find what their author thought of. So three rounds of independent testers (AI agents with one task: break it) wrote programs by hand and read the
   source. They found about 180 problems, many of them wrong answers without a message: a `break` before counting, a helper that sorts the list it is given, two threads at once.
   Each one is fixed or refused now, is a test in [tests/test_reports.py](tests/test_reports.py), and its shape is part of the random programs. Of 1,342 programs

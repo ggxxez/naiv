@@ -1174,7 +1174,8 @@ class Planner:
                 if t == "f64":
                     g.add(total, cell)
                     if exact:
-                        g.add(total, f"{k}_c[{i}]" if x else f"{k}_c")
+                        lost = f"{k}_c[{i}]" if x else f"{k}_c"
+                        g.add(total, f"(isfinite({lost}) ? {lost} : 0)")
                 else:
                     g.add_product(total, cell, ONE, o, context)
             else:
