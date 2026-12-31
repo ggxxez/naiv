@@ -2,9 +2,8 @@
 
 **Write the obvious program. naiv runs a faster algorithm.**
 
-> **Known wrong answers, being fixed.** A review by independent testers found programs for which this version gives a wrong answer without saying so, among them `break`
-> before counting, `continue` inside `elif`, `x or y` used as a value, `5 if a[i] == b[j] else 9` inside a sum, and `enumerate(a, start=1)`. The random tests described
-> below never wrote such programs. Until this note is gone, do not rely on a result that `naiv check` has not compared.
+> **Still being reviewed.** Two rounds of independent testers found programs for which earlier versions gave a wrong answer without saying so. All of them are fixed and
+> are tests now, and a third round is running. Until this note is gone, do not rely on a result that `naiv check` has not compared.
 
 ```python
 from naiv import fast
@@ -17,8 +16,8 @@ def charged_twice(customer: list[int], amount: list[int], minute: list[int]) -> 
                if customer[i] == customer[j] and amount[i] == amount[j] and abs(minute[i] - minute[j]) <= 5)
 ```
 
-This compares every order with every other one. For a million orders that is half a trillion comparisons: about 4 hours in Python, 50 seconds in C.
-With `@fast` it takes **0.7 seconds**, and the answer is the same.
+This compares every order with every other one. For a million orders that is half a trillion comparisons: about 3 hours in Python, 46 seconds in C.
+With `@fast` it takes **0.5 seconds**, and the answer is the same.
 
 A compiler normally makes your algorithm run faster. naiv replaces it. Here it found that orders can be grouped by customer and amount and
 counted in order of time, and it wrote that program instead. You keep the version that anyone can check.
@@ -50,16 +49,16 @@ It depends on the size of the data, because the algorithm changes. The same loop
 
 | Program | Items | Python | C, 1 thread | C, 4 threads | naiv | naiv against C, 1 thread |
 |---|---|---|---|---|---|---|
-| `charged_twice`, two loops | 1,000,000 | ~4 hours | ~49 s | ~13 s | **0.70 s** | 70 times |
-| | 10,000,000 | ~17 days | ~82 minutes | ~22 minutes | **9.4 s** | 520 times |
-| `inversions`, two loops | 1,000,000 | ~5 hours | ~34 s | ~10 s | **0.16 s** | 220 times |
-| | 10,000,000 | ~21 days | ~57 minutes | ~17 minutes | **4.3 s** | 800 times |
-| `longest_rise`, two loops | 1,000,000 | ~6 hours | ~28 s | - | **0.42 s** | 67 times |
-| | 10,000,000 | ~23 days | ~46 minutes | - | **6.9 s** | 400 times |
-| `cheapest_trip`, two loops | 1,000,000 | ~25 hours | ~83 s | - | **0.26 s** | 320 times |
-| | 10,000,000 | ~104 days | ~2 hours | - | **3.1 s** | 2,700 times |
-| `rising_triples`, three loops | 100,000 | ~68 days | ~70 minutes | ~18 minutes | **0.02 s** | 270,000 times |
-| | 1,000,000 | ~187 years | ~48 days | ~12 days | **0.29 s** | 14,000,000 times |
+| `charged_twice`, two loops | 1,000,000 | ~3 hours | ~46 s | ~12 s | **0.53 s** | 87 times |
+| | 10,000,000 | ~14 days | ~77 minutes | ~20 minutes | **7.8 s** | 590 times |
+| `inversions`, two loops | 1,000,000 | ~4 hours | ~28 s | ~8 s | **0.12 s** | 230 times |
+| | 10,000,000 | ~18 days | ~47 minutes | ~13 minutes | **3.6 s** | 790 times |
+| `longest_rise`, two loops | 1,000,000 | ~6 hours | ~27 s | - | **0.24 s** | 110 times |
+| | 10,000,000 | ~24 days | ~45 minutes | - | **4.6 s** | 590 times |
+| `cheapest_trip`, two loops | 1,000,000 | ~15 hours | ~2 minutes | - | **0.23 s** | 530 times |
+| | 10,000,000 | ~63 days | ~3 hours | - | **2.7 s** | 4,500 times |
+| `rising_triples`, three loops | 100,000 | ~65 days | ~65 minutes | ~21 minutes | **0.01 s** | 320,000 times |
+| | 1,000,000 | ~179 years | ~45 days | ~15 days | **0.25 s** | 16,000,000 times |
 
 `~` marks times scaled up from a smaller run; times differ by up to a half from run to run. The C is `gcc -O3` with 32-bit numbers and AVX-512, by hand where the compiler finds no vectors,
 so it is close to the best these loops can do. Reproduce with `python bench/bench.py`.
@@ -77,7 +76,8 @@ Whenever Python gives an answer, naiv gives the same one, or refuses the program
 - If something goes wrong on the fast path, the original loop runs instead.
 
 Two exceptions. A whole number beyond 64 bits, or beyond 2^53 where it meets a float, is an error, not a wrong number. A sum of floats is added in another order, so its
-last digits can differ. And if Python itself stops with an error, naiv may still give an answer.
+last digits can differ. And if Python itself stops with an error, naiv may still give an answer. Where a program mixes types, a value can come back as an equal one of
+another type: 2.0 for 2, or 1 for True.
 
 ## Can an AI write it?
 

@@ -18,8 +18,8 @@ The annotation decides what an empty list holds. Texts can be compared, looked f
 - comprehensions over `range`, lists, slices, `enumerate`, `zip`, `combinations(a, 2)`, with conditions inside `sum`, `min`, `max`, `any`, `all`
 - lists as `[expression for i in range(n)]`, `[x for x in a if x > 0]`, `[0] * n`, `sorted(a)`
 - `for` loops that only collect: `count += x`, `best = max(best, x)`, `if x > best: best = x`, `found = True`, `table[i] += x`, `out.append(x)` in one place,
-  `return True` or `return False`, with `if`/`elif`/`else`, `continue` and `break`
-- names set inside a step, and `n or 1`, `x if c else y`; `if` outside loops
+  `return i, j` at the first hit, with `if`/`elif`/`else`, `continue` and `break`
+- names set inside a step, and `n or 1`, `x if c else y`; `if` outside loops, also `if not a: return []`
 - tables filled in order: `best[i] = max(best[i], best[j] + 1)` for `j < i`, also several that read each other, and `run.append(run[-1] + x)`
 - functions, and functions that call themselves with whole numbers. Their results are remembered, so plain recursion is fine:
 
