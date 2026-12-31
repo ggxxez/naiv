@@ -466,7 +466,7 @@ class Front(Loops):
 
     def define(self, n, scope, name, shown=""):
         """Add a list defined by an expression to the program and return its name."""
-        if isinstance(n, ast.Name):
+        if isinstance(n, ast.Name) and not self.is_row(n, scope):
             return self.array(n, scope)[0]
         letters = True  # is a part of a text a text?
         if isinstance(n, ast.IfExp):
@@ -1180,7 +1180,7 @@ class Front(Loops):
             if any(isinstance(x, ast.Tuple) for x in n.elts):
                 self.fail(node, "a tuple inside a result")
             return "tuple", tuple(self.returned(x, scope, node) for x in n.elts)
-        return ("array", self.define(n, scope, self.fresh("result"))) if self.is_list(n, scope) else self.expr(n, scope)
+        return ("array", self.define(n, scope, self.fresh("result"))) if self.is_list(n, scope) or self.is_row(n, scope) else self.expr(n, scope)
 
     def clash(self, a, b):
         """Do the two branches of an if leave a name with meanings that `join` cannot bring together?"""
@@ -1261,6 +1261,17 @@ class Front(Loops):
             return n.id not in scope["#local"] and isinstance(scope["#outside"].find(n.id), (list, tuple))
         return found[0] == "array" and not (self.unit.arrays[found[1]].letters and self.unit.arrays[found[1]].kind == "input")
 
+    def is_row(self, n, scope):
+        """Does an expression denote a row of a list of rows?"""
+        depth = 0
+        while isinstance(n, ast.Subscript) and not isinstance(n.slice, ast.Slice):
+            n, depth = n.value, depth + 1
+        found = scope.get(n.id) if isinstance(n, ast.Name) else None
+        if found is None or found[0] not in ("array", "row"):
+            return False
+        fixed = depth + (len(found[2]) if found[0] == "row" else 0)
+        return 0 < fixed < len(self.unit.arrays[found[1]].sizes)
+
     def keep(self, shown, value):
         """A local name: computed once if it takes a loop, else simply its expression."""
         e, t = value
@@ -1312,7 +1323,7 @@ class Front(Loops):
         parts = n.elts if isinstance(n, ast.Tuple) else [n]
         self.unit.shape = "tuple" if isinstance(n, ast.Tuple) else "one"
         for p in parts:
-            if self.is_list(p, scope):
+            if self.is_list(p, scope) or self.is_row(p, scope):
                 self.unit.results.append(self.handed_out(self.define(p, scope, self.fresh("result")), p))
             elif isinstance(p, ast.Tuple):
                 self.fail(p, "a tuple inside a result")

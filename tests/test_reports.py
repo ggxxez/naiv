@@ -117,6 +117,41 @@ AGREE = {
     # numbers
     "float_total": ("def f(a): return sum(a), sum(a[1:3]), sum(x for x in a) >= 0", ([1e9, 0.1, 0.1, -1e9],), ([0.1] * 10 + [-1.0],)),
     "float_steps": ("def f(a):\n t = 0.1\n for x in a:\n  t += x\n return t", ([1e9, 0.1, 0.1, -1e9],)),
+    # the third review: leaving loops
+    "letters_of_part": ("def f(s): return list(s[1:]), s[1:], list(s[::-1])", ("abc",), ("",)),
+    "two_exits": ("def f(a):\n for x in a:\n  if 6 // x > 5:\n   return True\n  if x == 3:\n   return True\n return False", ([3, 0],), ([1],), ([2],)),
+    "two_flags": ("def f(a, k):\n stopped = False\n for i in range(9):\n  if i == len(a):\n   stopped = True\n   break\n  if a[i] == k:\n   stopped = True\n   break\n return stopped", ([1, 2], 5), ([5], 5)),
+    "never_ends": ("def f(n, k):\n for i in range(10**12):\n  if i >= n:\n   return True\n  if i * k > n:\n   return True\n return False", (9, 0),),
+    "return_before_break": ("def f(a):\n for x in a:\n  for y in a:\n   if x == y:\n    return 1\n  if 6 // x:\n   break\n return 0", ([0],)),
+    "guarded_inner_range": ("def f(a, k):\n for x in a:\n  if x != 0:\n   for j in range(12 // x):\n    if j == k:\n     return x, j\n return -1, 0", ([0, 3], 9), ([0, 3], 2)),
+    "guarded_inner_break": ("def f(a, k):\n for x in a:\n  if x < 0:\n   break\n  if x != 0:\n   for j in range(12 // x):\n    if j == k:\n     return True\n return False", ([0, 3], 9), ([0, 3, -1], 2)),
+    "guarded_entry": ("def f(a):\n t = [0] * len(a)\n for i in range(len(a)):\n  t[i] = 1\n  if a[i] != 0:\n   for j in range(12 // a[i]):\n    t[i] += j\n return t", ([0, 3],)),
+    "guard_moves_along": ("def f(a): return [sum(1 for y in a if y != x for q in range(12 // (y - x))) for x in a[1:]], [sum(1 for j in range(len(a)) if a[j] != i for q in range(6 // (a[j] - i))) for i in range(1, 3)]", ([1, 1],), ([1, 4, 2],)),
+    "guard_reads_table": ("def f(a):\n t = [0] * len(a)\n c = 0\n for i in range(1, len(a)):\n  t[i] = a[i]\n  if t[i] != 0:\n   for j in range(12 // t[i]):\n    c += 1\n return c", ([1, 0],), ([1, 0, 5],)),
+    "return_an_entry": ("def f(a, k):\n t = [0] * len(a)\n for i in range(len(a)):\n  t[i] = a[i]\n  if t[i] > k:\n   return i, t[i]\n return -1, 0", ([1, 5], 3), ([1], 3)),
+    "returns_at_two_depths": ("def f(a, k):\n for i in range(len(a)):\n  if a[i] < 0:\n   return i, -1\n  for j in range(i):\n   if a[i] + a[j] == k:\n    return i, j\n  if a[i] == k:\n   return -1, i\n return -1, -1", ([1, 5, 2], 7), ([1, 7, 6], 7), ([1, -7, 6], 7), ([], 0)),
+    # functions that call themselves
+    "keeps_own_result": ("def f(a, n):\n def g(i):\n  if i == 0:\n   return a[0]\n  first = g(0)\n  return first + i\n return g(n)", ([5], 3), ([7], 3), ([9], 3), ([4], 0)),
+    "asks_itself": ("def f(n):\n def g(i): return 0 if i < 0 else g(i - 1) + 1\n return g(g(n)), sum(g(i) for i in range(g(n)))", (0,), (10,), (30,), (50,), (90,)),
+    "asked_with_a_later_list": ("def f(a):\n def g(i): return 0 if i <= 0 else g(i - 1) + 1\n x = g(1)\n b = [y for y in a]\n c = [g(b[0] + i) for i in range(3)]\n return x + g(b[0])", ([7] * 5,), ([9] * 50,), ([7] * 5,)),
+    "one_in_the_other": ("def f(a):\n def run(m):\n  def g(i):\n   def best(j): return 0 if j < 0 else max(best(j - 1), g(j))\n   return m + best(i - 1)\n  return g(3)\n return [run(x) for x in a]", ([3, 5],)),
+    "float_default": ("def f(x):\n def best(i): return x[i] + max((best(j) for j in range(i)), default=0.0)\n return best(len(x) - 1)", ([1.5, 2.5],)),
+    # many rules, and lists that are chosen
+    "swaps": ("def f(l, r):\n" + " l, r = r, (l + r * r + r) % 97\n" * 30 + " return l", (2, 5)),
+    "rules": ("def price(x):\n fee = 0\n" + "".join(f" if x > {i}:\n  fee += {i}\n" for i in range(30)) + " return fee\ndef f(a): return sum(price(x) for x in a), price(a[0])", ([5, 45, 20],)),
+    "chosen_list": ("def total(b): return sum(b)\ndef f(a, k):\n b = [x + k for x in a] if k > 0 else []\n return total([x + 1 for x in a]), b, total(b) if a else 0", ([1, 2], 1), ([1, 2], 0), ([], 3)),
+    "part_of_a_name": ("def f(name, k):\n if len(name) <= k:\n  return name\n return name[:k]", ("Smith", 3), ("Al", 3)),
+    "rows_in_part": ("def f(g): return g[1:], g[::-1], [sum(r) for r in g[1:]]", ([[1, 2], [3, 4]],), ([[1, 2]],)),
+    "empty_rows": ("def f(p, k): return p, [[x for j in range(k)] for x in range(20)]", ([[]] * 20, 0)),
+    "tuples": ("def f(a): return a, a[1:], list(a), sorted(a)", ((2, 1, 3),), ([2, 1, 3],)),
+    "rows_of_tuples": ("def f(p): return p, p[0], [x for x, y in p]", ([(1, 2), (3, 4)],), (((1, 2), (3, 4)),)),
+    # structures
+    "sums_with_a_choice": ("def f(a, k): return [max(sum(a[q] for q in range(max(0, u - len(a) // k) if k else 0, u)) for u in range(i + 1)) for i in range(len(a))]", ([3, 1, 4], 0), ([3, 1, 4, 1, 5], 2)),
+    "amounts_that_cancel": ("def f(t, x, k): return [sum(x[j] for j in range(len(t)) if abs(t[j] - t[i]) <= k) for i in range(len(t))], [sum(x[j] for j in range(len(t)) if t[j] != t[i]) for i in range(len(t))]", ([1, 2, 3], [1e9, 0.1, -1e9], 1), ([1, 1, 2], [1e16, 1.0, -1e16], 1)),
+    "own_float_results": ("def f(a, n):\n def t(i): return a[i] if i < 3 else sum(t(j) for j in range(i))\n return t(n)", ([1e16, 1.0, -1e16], 16), ([1e16, 1.0, -1e16], 20)),
+    "nan_on_the_way": ("def f(a, w): return [min((w[j] * (float('inf') if a[j] > 9 else 1.0) for j in range(len(a)) if a[j] > y), default=0.0) for y in a]", ([1.0, 10.0, 2.0], [5.0, 0.0, 3.0])),
+    "many_exceptions": ("def f(a): return sum(1 for x in a for y in a if x + y not in (" + ", ".join(map(str, range(25))) + "))", ([1, 30],)),
+    "powers": ("def f(x): return x ** 2, x ** 0.5, x ** -1", (29.644859928700818,), (46.983701261441425,), (6.531690533727197,)),
     "whole_floats": ("def f(p, d):\n best = 0.0\n for x in p:\n  best = max(best, x)\n return best, max(p, default=0.0) + d", ([3.0, 4.0], 1.0)),
 }
 
@@ -146,6 +181,12 @@ MAY_REFUSE = {
     "imported_max": ("from operator import sub as max\ndef f(a): return max(a[0], a[1])", ([5, 3],)),
     "table_in_a_list": ("def f(n):\n t = [2] * n\n for i in range(1, n):\n  t[i] = sorted([t[0], 5])[0]\n return t", (2,)),
     "unknown_function_in_index": ("def f(a, k):\n def g(i): return 0 if i <= 0 else g(i - 1) + round(i / 2)\n x = a[g(k) % 2]\n return x", ([4, 5], 1)),
+    "second_name_in_a_branch": ("def f(a, k):\n b = list(a)\n c = []\n if k:\n  c = b\n b.sort()\n return c", ([3, 1, 2], 1)),
+    "name_with_two_uses": ("def f(a):\n last = 0\n for x in a:\n  last += x\n  for y in a:\n   last = y\n return last", ([1, 2],)),
+    "loop_variable_after_its_loop": ("def f(a):\n j = 0\n for x in a:\n  for j in range(3):\n   pass\n  for q in range(2):\n   j += q\n return j", ([1, 2],)),
+    "whole_number_in_a_float": ("def f(x, y): return x + 1 == y, [x * x]", (2.0**53, 2**53), (94906267, 1.5)),
+    "own_nan": ("def f(x): return sorted([v * 10 - v * 10 for v in x])", ([1.0, 1e308],)),
+    "own_nan_in_list": ("def f(x):\n b = [v * 10 - v * 10 for v in x]\n return b[1] in b, b.count(b[1])", ([1.0, 1e308],)),
     "too_large": ("def f(a): return [x < 10**19 for x in a]", ([1, 2],)),
     "exact": ("def f(a, b): return sum(1 for x in a for y in b if x == y)", ([2**53 + 1], [2.0**53])),
 }
@@ -167,7 +208,7 @@ def made(source):
 def way(request, monkeypatch):
     """Run a test twice: as it is, and with every faster way started at once."""
     if request.param == "eager":
-        monkeypatch.setenv("NAIV_OPT", "-O0 -DEAGER")
+        monkeypatch.setenv("NAIV_OPT", "-O0 -DPATIENCE=0")
 
 
 @pytest.mark.parametrize("name", AGREE)
@@ -179,7 +220,14 @@ def test_agrees(name, way):
             want = f.function(*args)
         except (IndexError, ValueError):
             continue
-        assert same(f(*args), want), args
+        got = f(*args)
+        assert same(got, want), args
+        assert kinds(got) == kinds(want), args
+
+
+def kinds(x):
+    """list or tuple, all the way down."""
+    return (type(x), *(kinds(y) for y in x if isinstance(y, (list, tuple)))) if isinstance(x, (list, tuple)) else None
 
 
 @pytest.mark.parametrize("name", MAY_REFUSE)
@@ -400,9 +448,57 @@ def roots(area: list[int], top: int) -> list[int]:
     return out
 
 
+@fast
+def for_none(a: list[int], k: int) -> int:
+    return sum(1 for x in a if any(k % d == 0 for d in range(2, k)))
+
+
+@fast
+def behind_a_test(a: list[int], n: int) -> list[int]:
+    return [sum(1 for u in range(n) for v in range(n) if u * v % 7 == 3) if x > 1000 else 0 for x in a]
+
+
+@fast
+def chain(n: int) -> int:
+    def longest(m):
+        return 1 + max((longest(d) for d in range(1, m) if m % d == 0), default=0)
+    return longest(n)
+
+
+@fast
+def halving(n: int) -> int:
+    def g(i):
+        return 0 if i == 0 else g(i // 2) + sum(j * i % 7 for j in range(i))
+    return g(n)
+
+
+@fast
+def days(a: list[int], n: int) -> list[int]:
+    return [sum(1 for d in range(n) if sum(t % 7 for t in range(d * 86400, d * 86400 + 5)) == x) for x in a]
+
+
+@fast
+def first_is_enough(a: list[int]) -> bool:
+    n = len(a)
+    return any(sum(1 for q in range(n) if a[q] * a[j] % 7 == 3) >= i for i in range(n) for j in range(n))
+
+
+@fast
+def squares(h: list[int], w: list[int]) -> list[int]:
+    def fewest(h, w):
+        if h == w:
+            return 1
+        return min(min((fewest(k, w) + fewest(h - k, w) for k in range(1, h)), default=h * w), min((fewest(h, k) + fewest(h, w - k) for k in range(1, w)), default=h * w))
+    high = [x + 1 for x in h]
+    wide = [x + 1 for x in w]
+    return [fewest(high[i], wide[i]) for i in range(len(h))]
+
+
 def test_only_what_python_computes():
     """None of these may take longer because naiv computes more than it is asked for."""
-    for f, args in ((ways, (2, 1)), (divisor, (2, 1)), (pairs, (2,)), (guarded, ([1], 5)), (roots, ([5], 5))):
+    quick = (ways, (2, 1)), (divisor, (2, 1)), (pairs, (2,)), (guarded, ([1], 5)), (roots, ([5], 5)), (for_none, ([], 5)), (behind_a_test, ([1], 5)), (chain, (9,)), (halving, (9,)), (days, ([10], 5)), \
+        (first_is_enough, ([1],)), (squares, ([1], [1]))
+    for f, args in quick:
         f.program(*args)
         f(*args)
     start = time.perf_counter()
@@ -411,6 +507,13 @@ def test_only_what_python_computes():
     assert pairs(600) == 300
     assert guarded([1], 10**12) == -1
     assert roots([49, 1024], 30_000_000) == [7, 32]
+    assert for_none([], 10**9 + 7) == 0
+    assert behind_a_test([1, 2], 10**6) == [0, 0]
+    assert chain(110_880) == 11
+    assert halving(131_072) == halving.function(131_072)
+    assert days([10], 10_000) == days.function([10], 10_000)
+    assert first_is_enough([i % 7 for i in range(40_000)])
+    assert squares([4, 2, 5], [5, 4, 3]) == [5, 4, 3]
     assert time.perf_counter() - start < 1
     with pytest.raises(RecursionError):
         endless(list(range(1, 200)))
@@ -472,11 +575,67 @@ def test_many_cases():
     near = " or ".join(f"(a[j] == a[i] + {q} and b[j] == b[i] + {q})" for q in range(40))
     g = made(f"def f(a, b): return [sum(1 for j in range(len(a)) if {near}) for i in range(len(a))]")
     assert g([1, 2, 3], [1, 2, 9]) == g.function([1, 2, 3], [1, 2, 9])
-    assert time.perf_counter() - start < 20
+    pairs = "".join(f"  if x == {i} and y > {i % 7}:\n   continue\n  if x > {i * 3} and y < {i}:\n   c += {i}\n" for i in range(24))
+    h = made(f"def f(a, b):\n c = 0\n for x, y in zip(a, b):\n{pairs} return c")
+    assert h([1, 9], [2, 3]) == h.function([1, 9], [2, 3])
+    assert time.perf_counter() - start < 30
+
+
+RATE_LIST = [1]
+NAN_LIST = [1.0, NAN, 0.5]
+
+
+@fast
+def first_rate(k: int):
+    return RATE_LIST[0] + k
+
+
+@fast
+def sorted_constants():
+    return sorted(NAN_LIST)
+
+
+def test_constants_that_change_their_type_or_hold_a_nan():
+    assert first_rate(1) == 2
+    RATE_LIST[0] = 1.0
+    assert first_rate(1) == 2.0
+    RATE_LIST[0] = 1
+    with pytest.raises(NaivError, match="nan"):
+        sorted_constants()
+
+
+def test_too_large_a_list(monkeypatch, tmp_path):
+    f = made("def f(m):\n t = [[j for j in range(m)] for i in range(4)]\n return t[0][0]")
+    assert f(5) == 0
+    with pytest.raises(MemoryError):
+        f(2**60)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NAIV_CACHE", ".")
+    assert made("def f(a): return sum(a) + 12345")([1.5]) == 12346.5
+
+
+CHANGED = {
+    "changes_its_list": "K = [1]\ndef put(t): t[0] = 5\nput(K)\ndef f(x: int) -> int: return x * K[0]\n",
+    "global": "K = 1\ndef put():\n    global K\n    K = 5\nput()\ndef f(x: int) -> int: return x * K\n",
+    "second_name": "A = [1, 2]\nB = A\nB.append(5)\ndef f(x: int) -> int: return x * sum(A)\n",
+    "defined_under_if": "def g(x: int) -> int: return x\nif True:\n    def g(x: int) -> int: return x + 1\ndef f(x: int) -> int: return g(x)\n",
+    "decorated": "def twice(g): return lambda x: 2 * g(x)\n@twice\ndef g(x: int) -> int: return x\ndef f(x: int) -> int: return g(x)\n",
+    "not_main": "K = 1\nif __name__ != '__main__': K = 7\ndef f(x: int) -> int: return x * K\n",
+}
+
+
+@pytest.mark.parametrize("name", CHANGED)
+def test_files_that_change_their_constants(name, tmp_path):
+    file = tmp_path / "p.py"
+    file.write_text(CHANGED[name])
+    with pytest.raises(NaivError):
+        load(file)[-1](10)
 
 
 def test_numpy():
     np = pytest.importorskip("numpy")
+    f = made("import numpy\nRATE, MANY = numpy.float64(0.5), numpy.int64(3)\ndef f(x): return x * RATE + MANY")
+    assert f(3) == 4.5
     assert smaller_before(np.array([3, 1, 2]), np.int64(1)) == [0, 0, 1]
     with pytest.raises(NaivError, match="k is a dict"):
         smaller_before([1], {})

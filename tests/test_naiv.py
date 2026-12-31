@@ -27,7 +27,7 @@ COSTS = {"inversions": "n log n", "longest_rise": "n log n", "cheapest_trip": "n
 def way(request, monkeypatch):
     """Run a test twice: as it is, and with every faster way started at once."""
     if request.param == "eager":
-        monkeypatch.setenv("NAIV_OPT", "-O0 -DEAGER")
+        monkeypatch.setenv("NAIV_OPT", "-O0 -DPATIENCE=0")
 
 
 @pytest.mark.parametrize("name", COSTS)

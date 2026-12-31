@@ -2,9 +2,6 @@
 
 **Write the obvious program. naiv runs a faster algorithm.**
 
-> **Still being reviewed.** Two rounds of independent testers found programs for which earlier versions gave a wrong answer without saying so. All of them are fixed and
-> are tests now, and a third round is running. Until this note is gone, do not rely on a result that `naiv check` has not compared.
-
 ```python
 from naiv import fast
 
@@ -70,13 +67,18 @@ What naiv gives you is most of that speed without anyone having to write or read
 
 Whenever Python gives an answer, naiv gives the same one, or refuses the program with a line number and a reason. That is tested, not proved:
 
-- `tests/fuzz.py` writes random programs and compares naiv with Python on random data. The last long run tried **22,068 programs** on up to 12 inputs each and
-  found no wrong answer. Earlier runs found several real bugs, which is what it is for.
-- `naiv check yours.py` does the same with your own functions.
-- If something goes wrong on the fast path, the original loop runs instead.
+- `tests/fuzz.py` writes random programs of two kinds, those that naiv takes apart and those that people write, and compares naiv with Python on random data. The last
+  long run tried **17,882 programs** on up to 12 inputs each and found no wrong answer.
+- Random programs only find what their author thought of. So three rounds of independent testers (AI agents with one task: break it) wrote programs by hand and read the
+  source. They found about 180 problems, many of them wrong answers without a message: a `break` before counting, a helper that sorts the list it is given, two threads at once.
+  Each one is fixed or refused now, is a test in [tests/test_reports.py](tests/test_reports.py), and its shape is part of the random programs. Of 1,342 programs
+  they wrote by hand, 1,140 agree with Python on every input, 196 are refused, and six meet the exceptions below or never end in Python itself.
+- `naiv check yours.py` compares your own functions with Python.
+- Nothing is built before the plain loops have taken as many steps as building it would. So a program does not get slower because Python would have stopped early, and if
+  something goes wrong on the fast path, the loops run as they are written.
 
 Two exceptions. A whole number beyond 64 bits, or beyond 2^53 where it meets a float, is an error, not a wrong number. A sum of floats is added in another order, so its
-last digits can differ. And if Python itself stops with an error, naiv may still give an answer. Where a program mixes types, a value can come back as an equal one of
+last digits can differ, and a comparison with a limit can go the other way. If Python itself stops with an error, naiv may still give an answer. Where a program mixes types, a value can come back as an equal one of
 another type: 2.0 for 2, or 1 for True.
 
 ## Can an AI write it?
@@ -142,7 +144,7 @@ naiv ask yours.py                                 # answer a few questions about
 - With an infinity or a nan in the data, the loops run as they are written.
 - Not everything gets faster. Closest pair in the plane, the knapsack problem and edit distance stay as they are written, and naiv says so.
 - The first call compiles, which takes about a third of a second. For a few hundred items plain Python is just as good.
-- It is new, and it has bugs that the random programs have not hit. Use `naiv check` on what matters.
+- It is new. The last round of testers still found mistakes, though in ever rarer programs, so there are more. Use `naiv check` on what matters.
 
 ## Earlier work
 

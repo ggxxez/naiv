@@ -42,4 +42,4 @@ side each, become fast; arithmetic across the two sides needs whole numbers, so 
 - `naiv check file.py` compares every function with Python itself on random inputs and reports how its cost grows. `--json` gives the same for programs.
 - A line `why_not` says which condition kept a loop slow.
 - Whenever Python gives an answer, naiv gives the same one or refuses. The exceptions: a whole number beyond 64 bits, or beyond 2**53 where it meets a float, is an
-  error, and a sum of floats can differ in the last digits.
+  error, and a sum of floats can differ in the last digits. numpy arrays come back as lists.

@@ -17,12 +17,11 @@ typedef double f64;
 #define I64_MIN INT64_MIN
 #define I64_MAX INT64_MAX
 
-/* How long to go on with the loops as they are written before anything is built. The tests build everything at once. */
-#ifdef EAGER
-#define patience(x) 0
-#else
-#define patience(x) (x)
+/* How long to go on with the loops as they are written before anything is built. The tests make it shorter, down to nothing. */
+#ifndef PATIENCE
+#define PATIENCE 1
 #endif
+#define patience(x) ((i64)((f64)(x) * PATIENCE))
 
 /* Why a value could not be computed. Python would raise the same kind of error. */
 enum { OK, E_INDEX, E_ZERO, E_OVERFLOW, E_EMPTY, E_DEPTH, E_MEMORY, E_ORDER, E_ODD, E_FLOAT, E_ROOT, E_LARGE,
@@ -30,6 +29,7 @@ enum { OK, E_INDEX, E_ZERO, E_OVERFLOW, E_EMPTY, E_DEPTH, E_MEMORY, E_ORDER, E_O
 static int error;
 static i64 depth, deepest, limit, fallbacks, items; /* calls inside one another, how many there may be, and how many for now; numbers in the data */
 static int filling, stack_bits;
+static const void *spent; /* the function that has been asked often enough */
 static char *lowest; /* the end of the stack */
 
 /* Is a whole number the same as a float? */

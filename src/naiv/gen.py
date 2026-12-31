@@ -788,7 +788,7 @@ class Gen:
             self.put(f"if ({n}_state[{cell}]) continue;", f"i64 {mark} = n_blocks;")
             with self.Into(self, self.lines, skip):
                 self.put(f"{n}[{cell}] = {self.ex(a.body, context)};", f"{n}_state[{cell}] = 1; continue;")
-            self.put(f"{skip}: {n}_state[{cell}] = error == E_LATER ? 2 : 16 + error; error = OK; release({mark});")
+            self.put(f"{skip}: {n}_state[{cell}] = error == E_LATER || error == E_BUDGET ? 2 : 16 + error; error = OK; release({mark});")
             for _ in a.vars:
                 self.close()
             self.put(f"failed: error = OK; release({n}_mark); limit = {n}_limit; {n}_busy--; filling--;")
@@ -817,10 +817,10 @@ class Gen:
             f"i64 before = limit; int top = !{n}_busy, bad = 1;",
             f"if (top) {{ {n}_busy = 1; limit = filling && depth + 20000 < deepest ? depth + 20000 : deepest; }}",
             "if (++depth > limit || (char *)__builtin_frame_address(0) < lowest) error = depth > deepest || !filling ? E_DEPTH : E_LATER;",
-            f"else if (!{n}_ready && {n}_work++ > {n}_most) error = E_BUDGET;",
+            f"else if (!{n}_ready && {n}_work++ > {n}_most) {{ error = E_BUDGET; spent = &{n}_work; }}",
             f"else bad = {n}_body({given}, result);",
             "depth--;",
-            f"if (top) {{ {n}_busy = 0; limit = before; if (bad && error == E_BUDGET) {{ error = OK; {n}_fill(); return {n}_slow({given}, result); }} }}",
+            f"if (top) {{ {n}_busy = 0; limit = before; if (bad && error == E_BUDGET && spent == &{n}_work) {{ error = OK; {n}_fill(); return {n}_slow({given}, result); }} }}",
             f"if (!bad) {{ if (cell >= 0) {{ {n}[cell] = *result; {n}_state[cell] = 1; }} else memo_add(&{n}_memo, key, {store}, 1); return 0; }}",
             "/* A failure is remembered too, unless it only shows that it was too early or too deep to tell. */",
             "int code = error == E_LATER ? 2 : error != E_BUDGET && (error != E_DEPTH || depth < deepest / 2) ? 16 + error : 0;",

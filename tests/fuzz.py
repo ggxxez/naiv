@@ -204,8 +204,8 @@ ERRORS = IndexError, ValueError, ZeroDivisionError, RecursionError, OverflowErro
 
 def one(seed, runs=12, mark=lambda who: None, wild=None):
     """(verdict, how, program, inputs, naiv's answer, Python's answer). Odd seeds make programs of the wild kind."""
-    # On small data naiv would never start its faster ways. Three programs out of four are told to do so at once.
-    os.environ["NAIV_OPT"] = OPTIONS + (" -DEAGER" if seed // 2 % 4 else "")
+    # On small data naiv would hardly ever start its faster ways. Most programs are told to do so at once, or soon.
+    os.environ["NAIV_OPT"] = f"{OPTIONS} -DPATIENCE={(0, 0, 0.3, 1)[seed // 2 % 4]}"
     try:
         return compared(seed, runs, mark, wild)
     finally:
