@@ -68,11 +68,11 @@ What naiv gives you is most of that speed without anyone having to write or read
 Whenever Python gives an answer, naiv gives the same one, or refuses the program with a line number and a reason. That is tested, not proved:
 
 - `tests/fuzz.py` writes random programs of two kinds, those that naiv takes apart and those that people write, and compares naiv with Python on random data. The last
-  long run tried **14,700 programs** on up to 12 inputs each and found no wrong answer.
+  long run tried **18,000 programs** on up to 12 inputs each. It refused one in seven and found no wrong answer.
 - Random programs only find what their author thought of. So five rounds of independent testers (AI agents with one task: break it) wrote programs by hand and read the
   source. They found about 225 problems, many of them wrong answers without a message: a `break` before counting, a helper that sorts the list it is given, two threads at once.
-  Each one is fixed or refused now, is a test in [tests](tests), and its shape is part of the random programs. Of 1,756 programs
-  they wrote by hand, 1,499 agree with Python on every input, 251 are refused, and six meet the exceptions below or never end in Python itself.
+  Each one is fixed or refused now, is a test in [tests](tests), and its shape is part of the random programs. Of 2,034 programs
+  they wrote by hand, 1,740 agree with Python on every input, 288 are refused, and six meet the exceptions below or never end in Python itself.
 - `naiv check yours.py` compares your own functions with Python.
 - The plain loops start first, and nothing is built before they have taken as many steps as building it would. Whatever is computed ahead of time has a limit: if it takes
   much longer than they have, it stops, and they go on. So apart from handing over the data, a program should not get slower than it was, even where Python would

@@ -102,9 +102,13 @@ def test_effort(name):
         if program.library is None:  # compiling does not count
             library, program.lock = build(program.source)
             program.library = library
-        start = time.perf_counter()
-        assert f(*args) == want
-        assert time.perf_counter() - start < 4 * python + 0.2, f"Python takes {python:.4f} s"
+        for last in (False, True):  # data with an infinity gets a program of its own, which the first call compiles
+            start = time.perf_counter()
+            assert f(*args) == want
+            took = time.perf_counter() - start
+            if took < 4 * python + 0.2:
+                break
+            assert not last, f"Python takes {python:.4f} s, naiv {took:.4f} s"
 
 
 def test_an_error_at_once():
