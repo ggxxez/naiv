@@ -19,12 +19,19 @@ from naiv.cli import main  # noqa: E402
 from naiv.reference import python  # noqa: E402
 
 COSTS = {"inversions": "n log n", "longest_rise": "n log n", "cheapest_trip": "n log n", "best_streak": "n", "rising_triples": "n log n", "multiply": "n log n", "pair_sum": "n",
-         "one_trade": "n", "moving_top": "n", "close_pairs": "n log n", "beaten_twice": "n log n", "total_distance": "n log n", "divisible_pairs": "n", "different": "n",
+         "one_trade": "n", "moving_top": "n log n", "close_pairs": "n log n", "beaten_twice": "n log n", "total_distance": "n log n", "divisible_pairs": "n", "different": "n",
          "warmer_before": "n log n", "stairs": "n", "common": "n^2"}
 
 
+@pytest.fixture(params=["patient", "eager"])
+def way(request, monkeypatch):
+    """Run a test twice: as it is, and with every faster way started at once."""
+    if request.param == "eager":
+        monkeypatch.setenv("NAIV_OPT", "-O0 -DEAGER")
+
+
 @pytest.mark.parametrize("name", COSTS)
-def test_classics(name):
+def test_classics(name, way):
     f = fast(getattr(classics, name))
     right = python(f)
     for n in (1, 2, 3, 7, 20, 45):
@@ -52,7 +59,7 @@ def test_cost_is_what_it_says(name):
 
 
 @pytest.mark.parametrize("task", tasks.TASKS, ids=lambda t: t.__name__)
-def test_study_problems(task):
+def test_study_problems(task, way):
     f = fast(task)
     right = python(f)
     for seed in range(12):

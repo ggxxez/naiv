@@ -16,6 +16,9 @@ An expression is a nested tuple, so it can be compared, hashed and used as a dic
     ("exact", x)  ("ratio", x, y)    a whole number as a float, which must be exact; x / y of two whole numbers, rounded once
     ("fpow", x, y)                   a float to a power
     ("stop",)                        a value that Python has but naiv does not: reading it ends the program with a message
+    ("at", "i", x)                   the condition x of a reduction, which the program tests in its loop over i, or outside of all its loops if
+                                     the reduction has no loop over i. It must not be tested before that loop starts or after the next one does
+    ("sure", x)                      a float that must not be a nan
 """
 from __future__ import annotations
 
@@ -43,7 +46,7 @@ def children(e):
     k = e[0]
     if k in LEAVES:
         return ()
-    if k in ("get", "call", "busy_get"):
+    if k in ("get", "call", "busy_get", "at"):
         return e[2:]
     if k == "reduce":
         _, _, binders, conditions, body, default = e
@@ -56,7 +59,7 @@ def rebuild(e, f):
     k = e[0]
     if k in LEAVES:
         return e
-    if k in ("get", "call", "busy_get"):
+    if k in ("get", "call", "busy_get", "at"):
         return (k, e[1], *map(f, e[2:]))
     if k == "reduce":
         _, kind, binders, conditions, body, default = e
@@ -113,10 +116,20 @@ def size(e):
     return 1 + sum(map(size, children(e)))
 
 
+def bare(condition):
+    """A condition without the note about where it is tested."""
+    return condition[2] if condition[0] == "at" else condition
+
+
+def home(condition):
+    """The loop variable in whose loop the program tests a condition, if that is known."""
+    return condition[1] if condition[0] == "at" else None
+
+
 def fold_and(conditions):
     """One condition that says the same as all of these."""
     out = None
-    for c in reversed(list(conditions)):
+    for c in reversed(list(map(bare, conditions))):
         out = c if out is None else ("and", c, out)
     return out or TRUE
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 import ast
 from collections import namedtuple
 
-from .core import FALSE, ONE, TRUE, ZERO, bound, conjuncts, constant, fold_and, fold_or, free, neat, poly, rebuild, substitute, tables, tidy, walk
+from .core import FALSE, ONE, TRUE, ZERO, bare, bound, conjuncts, constant, fold_and, fold_or, free, home, neat, poly, rebuild, substitute, tables, tidy, walk
 
 Update = namedtuple("Update", "kind binders conditions value index node when")  # kind: sum, min, max, any, set, append
 
@@ -23,7 +23,7 @@ class Loop:
         self.node, self.binders, self.outside = node, binders, outside
         self.updates = {}  # name from outside the loop -> what happens to it
         self.mine = set()  # names that live inside one step
-        self.stops = []  # the conditions under which each `break` is reached
+        self.stops = []  # each `break`, as an update that changes nothing
 
 
 class Retype(Exception):
@@ -31,6 +31,11 @@ class Retype(Exception):
 
     def __init__(self, array, type_):
         self.array, self.type = array, type_
+
+
+def at(v, condition):
+    """A condition with a note about the loop in which it is tested."""
+    return condition if condition[0] == "at" else ("at", v, condition)
 
 
 def said(key):
@@ -60,6 +65,9 @@ class Loops:
     def whole_loop(self, s, scope, before):
         updates = self.collect(s, scope, True).updates
         back = updates.pop("return", None)
+        for name in updates.keys() & self.overwritten:  # an inner loop gives it another meaning on the way
+            scope[name] = ("gone", name)
+        updates = {n: found for n, found in updates.items() if n in before and n not in self.overwritten}
         keys = {n: scope[n][1] for n in updates if before[n][0] == "array"}
         done = self.settle_tables({keys[n]: updates[n] for n in keys}, {keys[n]: before[n] for n in keys})
 
@@ -76,42 +84,69 @@ class Loops:
         """(when a loop returns, what) for all the places where it does."""
         values = {u.value for u in back}
         if len(values) == 1 and self.scalar(back[0].value) and not free(back[0].value[0]) - self.scalars():
-            out = None
-            for u in back:
-                one = ("reduce", "any", u.binders, u.conditions, TRUE, None)
-                out = one if out is None else ("or", out, one)
-            return self.keep("test", (out, "bool"))[0], values.pop()
-        if len(back) > 1 and any(len(u.binders) != 1 for u in back):
-            self.fail(node, "a loop that returns different values in different places", "return from one place, or compute the value with min or max")
-        # The first step that returns, loop by loop from the outside in.
-        turn, test = {}, None
-        binders = back[0].binders
-        for k, (v, lo, hi) in enumerate(binders):
-            down = v.endswith("_down")
-            w = self.fresh(v.removesuffix("_down").rpartition("_")[0] or "i") + ("_down" if down else "")
-            if v in self.naturals:
-                self.naturals.add(w)
-            here = {**turn, v: ("var", w)}
-            if k + 1 < len(binders):
-                tests = (("reduce", "any", binders[k + 1:], back[0].conditions, TRUE, None),)
-            elif len(back) == 1:
-                tests = back[0].conditions
+            return self.keep("test", (self.reached(back, 0), "bool"))[0], values.pop()
+        return self.first(back, 0, {}, node)
+
+    @staticmethod
+    def together(found, depth):
+        """Places in a step of a loop that lies `depth` loops deep, in the order of the program. Those inside the same inner loop form one group:
+        (the loop, the conditions tested before it starts, the places with the conditions that are left)."""
+        k = 0
+        while k < len(found):
+            u = found[k]
+            if len(u.binders) == depth:
+                yield None, (), [u]
+                k += 1
+                continue
+            group = []
+            while k < len(found) and len(found[k].binders) > depth and found[k].binders[depth][0] == u.binders[depth][0]:
+                group.append(found[k])
+                k += 1
+            inner = {b[0] for w in group for b in w.binders[depth:]}
+            before = 0
+            while all(before < len(w.conditions) and home(w.conditions[before]) not in (None, *inner) for w in group):
+                before += 1
+            yield u.binders[depth], u.conditions[:before], [w._replace(conditions=w.conditions[before:]) for w in group]
+
+    def reached(self, found, depth):
+        """Does a step of a loop get to one of these places? They are tried in the order of the program, so that nothing is tested that Python
+        does not get to."""
+        ways = []
+        for binder, before, group in self.together(found, depth):
+            if binder is None:
+                ways.append(fold_and(group[0].conditions))
+            elif len(group) == 1:
+                ways.append(("reduce", "any", group[0].binders[depth:], (*before, *group[0].conditions), TRUE, None))
             else:
-                tests = (fold_or([fold_and(u.conditions) for u in back]),)
-            tests = tuple(substitute(c, here) for c in tests)
-            self.unit.written |= {(w, c) for c in tests}
-            lo, hi = substitute(lo, turn), substitute(hi, turn)
-            first = ("reduce", "max" if down else "min", ((w, lo, hi),), tests, ("var", w), ("sub", lo, ONE) if down else hi)
-            turn[v] = self.keep("first", (first, "int"))[0]
-            test = test or (("le", lo, turn[v]) if down else ("lt", turn[v], hi))
+                ways.append(("reduce", "any", (binder,), before, self.reached(group, depth + 1), None))
+        return fold_or(ways)
+
+    def first(self, found, depth, turn, node):
+        """(whether a loop gets to one of these places, the value that belongs to the first one it gets to)."""
+        (binder, before, group), = self.together(found, depth)
+        v, lo, hi = binder
+        down = v.endswith("_down")
+        w = self.fresh(v.removesuffix("_down").rpartition("_")[0] or "i") + ("_down" if down else "")
+        if v in self.naturals:
+            self.naturals.add(w)
+        lo, hi = substitute(lo, turn), substitute(hi, turn)
+        tests = [at("", c) for b in before for c in conjuncts(substitute(bare(b), turn))]
+        tests += [at(w, c) for c in conjuncts(substitute(self.reached(group, depth + 1), {**turn, v: ("var", w)}))]
+        step = ("reduce", "max" if down else "min", ((w, lo, hi),), tuple(tests), ("var", w), ("sub", lo, ONE) if down else hi)
+        turn = {**turn, v: self.sized(self.keep("first", (step, "int"))[0], node)}
+        test = ("le", lo, turn[v]) if down else ("lt", turn[v], hi)
 
         def moved(x):
             if x[0] == "tuple":
                 return "tuple", tuple(map(moved, x[1]))
             return x if x[0] == "array" else (self.sized(neat(substitute(x[0], turn)), node), x[1])
-        out = moved(back[-1].value)
-        for u in reversed(back[:-1]):
-            out = self.either(neat(substitute(fold_and(u.conditions), turn)), moved(u.value), out, node)
+        out = None
+        for inner, _, places in reversed(list(self.together(group, depth + 1))):
+            if inner is None:
+                here, value = neat(substitute(fold_and(places[0].conditions), turn)), moved(places[0].value)
+            else:
+                here, value = self.first([p for p in group if len(p.binders) > depth + 1 and p.binders[depth + 1][0] == inner[0]], depth + 1, turn, node)
+            out = value if out is None else self.either(here, value, out, node)
         return test, out
 
     def collect(self, s, scope, outermost=False):
@@ -163,16 +198,11 @@ class Loops:
         found = [u for us in loop.updates.values() for u in us]
         depth = len(loop.binders)
         flags = len(loop.updates) == 1 and all(u.kind == "any" for u in found) and len({u.value for u in found}) == 1
-        if flags and all(any(u.conditions == c and len(u.binders) == depth for u in found) for c in loop.stops):
+        if flags and len(loop.stops) == 1 and any(u.conditions == loop.stops[0].conditions and len(u.binders) == depth for u in found):
             return  # `found = True; break`: later steps could only say the same again
         if len(loop.binders) != 1:
             self.fail(loop.node, "break in a loop over combinations")
-        ways = [fold_and(c) for c in loop.stops]
-        for u in loop.updates.get("return", []):  # a return ends the loop too
-            ways.append(fold_and(u.conditions) if len(u.binders) == depth else ("reduce", "any", u.binders[depth:], u.conditions, TRUE, None))
-        test = ways[0]
-        for w in ways[1:]:
-            test = ("or", test, w)
+        test = self.reached(sorted([*loop.stops, *loop.updates.get("return", [])], key=lambda u: u.when), depth)  # a return ends the loop too
         (v, lo, hi), = loop.binders
         down = v.endswith("_down")
         w = self.fresh(v.removesuffix("_down").rpartition("_")[0] or "i") + ("_down" if down else "")
@@ -181,8 +211,7 @@ class Loops:
             self.naturals.add(w)
         if any(x[0] == "busy_get" for x in walk(test)) and outermost:
             self.fail(loop.node, "break that depends on a table the loop is filling", "write it as a function that calls itself")
-        tests = tuple(conjuncts(substitute(test, turn)))
-        self.unit.written |= {(w, c) for c in tests}
+        tests = tuple(at(w, c) for c in conjuncts(substitute(test, turn)))
         end = ("reduce", "max" if down else "min", ((w, lo, hi),), tests, ("var", w) if down else ("add", ("var", w), ONE), lo if down else hi)
         new = (v, end, hi) if down else (v, lo, end)
         for name, us in loop.updates.items():
@@ -219,7 +248,7 @@ class Loops:
             if isinstance(s, ast.Continue):
                 return None
             if isinstance(s, ast.Break):
-                loop.stops.append(tuple(conditions))
+                loop.stops.append(Update("stop", loop.binders, tuple(conditions), None, None, s, self.clock))
                 return None
             if isinstance(s, ast.Return):
                 note("return", "any", self.returned(s.value, scope, s), s)
@@ -230,9 +259,8 @@ class Loops:
                     note(*extreme, s)
                     continue
                 test = self.holds(s.test, scope)
-                yes, no = conjuncts(test), conjuncts(("not", test))
                 last = loop.binders[-1][0]
-                self.unit.written |= {(last, c) for c in (*yes, *no)}
+                yes, no = [at(last, c) for c in conjuncts(test)], [at(last, c) for c in conjuncts(("not", test))]
                 one, other = dict(scope), dict(scope)
                 after = self.steps(s.body, one, (*conditions, *yes), loop), self.steps(s.orelse, other, (*conditions, *no), loop)
                 if after == (None, None):
@@ -242,8 +270,7 @@ class Loops:
                 elif after[1] is None:
                     extra = [*yes, *after[0]]
                 else:
-                    extra = [("or", fold_and([*yes, *after[0]]), fold_and([*no, *after[1]]))] if after[0] or after[1] else []
-                self.unit.written |= {(last, c) for c in extra}
+                    extra = [at(last, ("or", fold_and([*yes, *after[0]]), fold_and([*no, *after[1]])))] if after[0] or after[1] else []
                 self.join(scope, test, one if after[0] is not None else None, other if after[1] is not None else None, s)
                 conditions = (*conditions, *extra)
                 go += extra
@@ -254,8 +281,11 @@ class Loops:
                     if name not in deeper.updates:  # never reached
                         scope[name] = ("gone", name) if name in self.overwritten else value
                 for name, found in deeper.updates.items():
-                    if name in loop.mine:
-                        scope[name] = self.shared(name, self.settle_update(name, found, deeper.outside[name], False))
+                    if name in deeper.outside and deeper.outside[name][0] == "gone":
+                        self.overwritten.add(name)
+                        scope[name] = ("gone", name)
+                    elif name in loop.mine:
+                        scope[name] = self.shared(name, self.settle_update(name, found, deeper.outside[name], False), s)
                     else:
                         loop.updates.setdefault(name, []).extend(u._replace(binders=(*loop.binders, *u.binders), conditions=(*conditions, *u.conditions)) for u in found)
                 continue
@@ -278,10 +308,13 @@ class Loops:
             if a == b:
                 scope[name] = a
             elif a is not None and b is not None and self.scalar(a) and self.scalar(b) and ("text" in (a[1], b[1])) == (a[1] == b[1] == "text"):
-                scope[name] = self.shared(name, self.choose(test, a, b, node))
+                scope[name] = self.shared(name, self.choose(test, a, b, node), node)
             elif a is not None and b is not None and a[0] == b[0] == "array":
-                frozen = any(self.second_name(place, x) for place, x in ((one, a), (other, b)))
-                scope[name] = self.one_list(test, a, b, node, name, frozen) or ("gone", name)
+                # A list that has a second name in one branch only is still one list after the if, so it must not change any more.
+                twice = [x[1] for place, x in ((one, a), (other, b)) if self.second_name(place, x)]
+                for x in twice:
+                    self.unit.arrays[x].frozen = True
+                scope[name] = self.one_list(test, a, b, node, name, bool(twice)) or ("gone", name)
             else:
                 scope[name] = ("gone", name)
 
@@ -297,8 +330,8 @@ class Loops:
         target = s.target if not isinstance(s, ast.Assign) else s.targets[0]
         if isinstance(target, ast.Tuple) and isinstance(s.value, ast.Tuple) and len(target.elts) == len(s.value.elts) and not any(n in outside for n in self.targets(s)):
             for t, v in zip(target.elts, [self.argument(v, scope) for v in s.value.elts]):
-                self.assign(t, v, scope)
-                mine.add(t.id)
+                self.assign(t, self.shared("value", v, s) if self.scalar(v) else v, scope)
+                mine |= {t.id} if isinstance(t, ast.Name) else set()
             return
         name, index = (target.id, None) if isinstance(target, ast.Name) else (None, None)
         if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
@@ -314,11 +347,11 @@ class Loops:
             if index is not None:
                 self.fail(s, f"{name} filled inside the loop that makes it", "give it a function of its own")
             if isinstance(s, ast.AugAssign):
-                scope[name] = self.shared(name, self.expr(ast.copy_location(ast.BinOp(ast.copy_location(ast.Name(name, ast.Load()), s), s.op, s.value), s), scope))
+                scope[name] = self.shared(name, self.expr(ast.copy_location(ast.BinOp(ast.copy_location(ast.Name(name, ast.Load()), s), s.op, s.value), s), scope), s)
             elif self.is_list(s.value, scope):
                 self.fail(s, f"the list {name} made inside a loop", INSTEAD)
             else:
-                scope[name] = self.shared(name, self.expr(s.value, scope))
+                scope[name] = self.shared(name, self.expr(s.value, scope), s)
             mine.add(name)
             return
         same = ast.dump(ast.parse(ast.unparse(target), mode="eval").body)
@@ -442,16 +475,19 @@ class Loops:
             if gap is None or constant(poly(gap)) is None or constant(poly(gap)) >= 0:
                 tests.append(("lt", at, ("var", v)))
             return ("if", fold_and(tests), got, ("stop",)) if tests else got
-        if not any(x[0] == "busy_get" for e in (*u.conditions, u.value[0], *([u.index] if u.index else []), *(y for b in u.binders for y in b[1:])) for x in walk(e)):
+        def parts(value):
+            return [e for x in value[1] for e in parts(x)] if value[0] == "tuple" else [] if value[0] == "array" or value[0] is None else [value[0]]
+
+        def turned(value):
+            return ("tuple", tuple(map(turned, value[1]))) if value[0] == "tuple" else value if value[0] == "array" else (turn(value[0], ranges), value[1])
+        if not any(x[0] == "busy_get" for e in (*u.conditions, *parts(u.value), *([u.index] if u.index else []), *(y for b in u.binders for y in b[1:])) for x in walk(e)):
             return u
         ranges, binders = {}, []
         for x, a, b in u.binders:
             binders.append((x, turn(a, ranges), turn(b, ranges)))
             ranges[x] = (a, b)
         conditions = tuple(turn(c, ranges) for c in u.conditions)
-        last = u.binders[-1][0]
-        self.unit.written |= {(last, c) for c, old in zip(conditions, u.conditions) if (last, old) in self.unit.written}
-        return u._replace(binders=tuple(binders), conditions=conditions, value=(turn(u.value[0], ranges), u.value[1]), index=u.index and turn(u.index, ranges))
+        return u._replace(binders=tuple(binders), conditions=conditions, value=turned(u.value), index=u.index and turn(u.index, ranges))
 
     def settle_tables(self, updates, before):
         """Lists changed by one loop: key -> (the new list, (loop variable, when an entry is final, the inner loops that change it) if later
@@ -623,7 +659,7 @@ class Loops:
                 else:
                     new = value if w.kind == "set" else (plus, out, value)
                     for c in reversed(tests):
-                        new = ("if", c, new, out)
+                        new = ("if", bare(c), new, out)
                 values[name].append((w.when, self.sized(neat(new), w.node)))
             bodies.append(values[name][-1][1])
         body, start = bodies[-1], self.start_of(olds[-1], ("var", k))[0]

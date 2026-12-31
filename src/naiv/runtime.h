@@ -17,9 +17,16 @@ typedef double f64;
 #define I64_MIN INT64_MIN
 #define I64_MAX INT64_MAX
 
+/* How long to go on with the loops as they are written before anything is built. The tests build everything at once. */
+#ifdef EAGER
+#define patience(x) 0
+#else
+#define patience(x) (x)
+#endif
+
 /* Why a value could not be computed. Python would raise the same kind of error. */
 enum { OK, E_INDEX, E_ZERO, E_OVERFLOW, E_EMPTY, E_DEPTH, E_MEMORY, E_ORDER, E_ODD, E_FLOAT, E_ROOT, E_LARGE,
-       E_LATER /* not known yet while a table is being filled */, E_BUDGET /* it is time to fill the table */ };
+       E_LATER /* not known yet while a table is being filled */, E_BUDGET /* it is time to fill the table */, E_NAN };
 static int error;
 static i64 depth, deepest, limit, fallbacks, items; /* calls inside one another, how many there may be, and how many for now; numbers in the data */
 static int filling, stack_bits;
@@ -54,32 +61,39 @@ static int wide_product(i128 a, i128 b, i128 *out) {
 static i64 floor_div(i64 a, i64 b) { i64 q = a / b; return q - ((a % b != 0) && ((a < 0) != (b < 0))); }
 static i64 floor_mod(i64 a, i64 b) { i64 r = a % b; return r + ((r != 0 && ((r < 0) != (b < 0))) ? b : 0); }
 
-/* Memory of one run, released together. */
+/* Memory. What is made once and kept has an arena of its own, so that a loop which gives back what it took leaves it alone. */
 typedef struct { void *p; i64 bytes; } Block;
-static Block *blocks;
-static i64 n_blocks, cap_blocks, taken;
+typedef struct Arena { Block *v; i64 n, cap; struct Arena *next; } Arena;
+static Arena passing, kept_blocks, *arena, *arenas; /* the one in use, and all that have been used */
+static i64 taken;
+#define n_blocks (arena->n)
+static Arena *use(Arena *a) { Arena *before = arena; arena = a; return before; }
+static void add_block(Arena *a, void *p, i64 bytes) {
+  if (!a->cap) { a->v = malloc((a->cap = 16) * sizeof(Block)); a->next = arenas; arenas = a; }
+  if (a->n == a->cap) a->v = realloc(a->v, (a->cap = a->cap * 2) * sizeof(Block));
+  taken += bytes; a->v[a->n++] = (Block){p, bytes};
+}
 static jmp_buf escape; /* where to go when memory runs out */
 static i64 room(void) { static i64 all; if (!all) all = (i64)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE); return all; }
 static void *get(i64 bytes) {
   void *p = NULL;
   if (bytes < 0 || bytes > room() / 4 * 3 - taken || posix_memalign(&p, 64, bytes + 64)) longjmp(escape, 1);
-  if (n_blocks == cap_blocks) blocks = realloc(blocks, (cap_blocks = cap_blocks * 2 + 64) * sizeof(Block));
-  taken += bytes; blocks[n_blocks++] = (Block){p, bytes};
+  add_block(arena, p, bytes);
   return p;
 }
 static void *zeroed(i64 bytes) { return memset(get(bytes), 0, bytes); }
-static void release(i64 from) { while (n_blocks > from) { n_blocks--; taken -= blocks[n_blocks].bytes; free(blocks[n_blocks].p); } }
+static void release(i64 from) { while (arena->n > from) { Block b = arena->v[--arena->n]; taken -= b.bytes; free(b.p); } }
 /* Memory that outlives the loop it is asked for in. */
-static Block *lasting;
-static i64 n_lasting, cap_lasting;
 static void *keep(i64 bytes) {
   void *p = bytes < 0 || bytes > room() / 4 * 3 - taken ? NULL : calloc(1, bytes + 64);
   if (!p) longjmp(escape, 1);
-  if (n_lasting == cap_lasting) lasting = realloc(lasting, (cap_lasting = cap_lasting * 2 + 64) * sizeof(Block));
-  taken += bytes; lasting[n_lasting++] = (Block){p, bytes};
+  add_block(&kept_blocks, p, bytes);
   return p;
 }
-static void release_all(void) { release(0); while (n_lasting) free(lasting[--n_lasting].p); taken = 0; }
+static void release_all(void) {
+  for (Arena *a = arenas; a;) { Arena *next = a->next; for (i64 i = 0; i < a->n; i++) free(a->v[i].p); free(a->v); a->v = NULL; a->n = a->cap = 0; a = next; }
+  arenas = NULL; taken = 0;
+}
 
 /* Results of a recursive function outside its table: open addressing on up to four whole-number arguments. */
 typedef struct { i64 *keys, *values; uint8_t *used; i64 cap, count; int width, brief; } Memo;
@@ -283,7 +297,7 @@ static Two *prefix_twos(i64 n, const f64 *v, const i64 *order, int *bad) {
   p[n + 1].a = all > least * 0x1p53 ? all * 0x1p-52 : 0;
   return p;
 }
-static f64 two_minus(Two x, Two y) { Two s = two_add(two_add(x, -y.a), -y.b); return s.a + s.b; }
+static Two two_minus(Two x, Two y) { return two_add(two_add(x, -y.a), -y.b); }
 
 #define EXTREMES(T, NAME, BETTER)                                                                                           \
   /* running: best from the start of the group; back: best to its end */                                                   \
@@ -423,10 +437,9 @@ static i64 *seats(Index *x, const i64 *v, const Wave *w) {
 /* Li Chao tree: the lowest of many lines q x + c at a point, where lines arrive one by one. */
 typedef struct { i64 q, c; int left, right; } Line;
 typedef struct { Line *v; i64 n, cap, low, high; } Lines;
-static Lines *lines_new(i64 low, i64 high) { Lines *t = get(sizeof *t); t->cap = 1024; t->v = get(t->cap * sizeof(Line)); t->n = 0; t->low = low; t->high = high; return t; }
+static Lines *lines_new(i64 low, i64 high, i64 many) { Lines *t = get(sizeof *t); t->cap = many + 1; t->v = get(t->cap * sizeof(Line)); t->n = 0; t->low = low; t->high = high; return t; }
 static i128 line_at(const Line *l, i64 x) { return (i128)l->q * x + l->c; }
 static int lines_node(Lines *t, i64 q, i64 c) {
-  if (t->n == t->cap) { Line *v = keep(t->cap * 2 * sizeof(Line)); /* it may grow inside a loop further in */ memcpy(v, t->v, t->n * sizeof(Line)); t->v = v; t->cap *= 2; }
   t->v[t->n] = (Line){q, c, -1, -1}; return t->n++;
 }
 static void lines_add(Lines *t, i64 q, i64 c) {

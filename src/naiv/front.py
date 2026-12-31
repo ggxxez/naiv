@@ -11,8 +11,8 @@ import itertools
 import math
 from dataclasses import dataclass, field
 
-from .core import FALSE, ONE, TRUE, ZERO, NaivError, conjuncts, free, neat, rebuild, size, substitute, tables, tidy, walk
-from .loops import INSTEAD, Loops
+from .core import FALSE, ONE, TRUE, ZERO, NaivError, conjuncts, free, neat, size, substitute, tables, tidy, walk
+from .loops import INSTEAD, Loops, at
 
 INT, FLOAT, BOOL, TEXT = "int", "float", "bool", "text"  # text: one character or one word, compared by rank
 
@@ -35,6 +35,8 @@ class Array:
     letters: bool = False  # one text, seen as the list of its characters
     frozen: bool = False  # may be another list of the program under a second name, so it must not be changed
     more: tuple = ()  # function: variables of the loops around the call that it reads, passed on as further arguments
+    forms: tuple = ("list", "list")  # input: what kinds of sequence Python was given, for the list itself and for its rows
+    whole: bool = False  # input: floats, some of which are whole numbers in Python
 
 
 @dataclass
@@ -48,7 +50,6 @@ class Unit:
     arrays: dict = field(default_factory=dict)
     given: dict = field(default_factory=dict)  # lists from outside the function: name -> value
     linear: set = field(default_factory=set)  # loop variables that Python has no loop for, as in len(set(a))
-    written: set = field(default_factory=set)  # (loop variable, condition): which loop a condition is written in
 
 
 OPS = {ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul"}
@@ -65,6 +66,7 @@ class Front(Loops):
         self.foreign = frozenset()  # the arrays that were there when the function being expanded was called
         self.overwritten = set()
         self.copies = 0
+        self.making = set()  # recursive functions that are being read
         self.naturals = {inner_name(n) for n in naturals}  # loop variables that start at 0 or above, and arguments that are not negative this time
         self.texts = {}  # string constant -> name of the scalar that holds its rank
         self.words = {}  # text parameter -> name of the scalar that holds the rank of the whole text
@@ -113,17 +115,22 @@ class Front(Loops):
 
     def sized(self, e, node=None):
         if size(e) > LARGEST:
-            self.fail(node, "a value that repeats an earlier one too many times", "give the steps of the calculation a function of their own")
+            self.fail(node, "a value that uses earlier ones too many times",
+                      "inside a loop every value is written out in full: add up rules as (x > 10) * 1 + (x > 20) * 2, or compute the value outside the loop")
         return e
 
-    def shared(self, name, value):
+    def shared(self, name, value, node=None):
         """The value of a local name. A long one is computed once, if it does not depend on a loop variable."""
         e, t = value
-        if size(e) > 40 and not free(e) - self.scalars() and not any(x[0] == "busy_get" for x in walk(e)):
+        if size(e) > 40 and not free(e) - self.scalars() and not self.unfinished(e):
             v = self.fresh(name)
             self.unit.steps.append((v, e, t))
             return ("var", v), t
-        return self.sized(e), t
+        return self.sized(e, node), t
+
+    def unfinished(self, e):
+        """Does a value read a table that a loop is still filling, or call a function that is still being read?"""
+        return any(x[0] == "busy_get" or x[0] == "call" and x[1] in self.making for x in walk(e))
 
     def branch(self, scope):
         """A copy of a scope for one branch of an if. Functions defined in it see what the branch changes."""
@@ -178,6 +185,8 @@ class Front(Loops):
         """Something that is computed once, on its own, cannot read a table that a loop is still filling."""
         for e in found:
             for x in walk(e):
+                if x[0] == "call" and x[1] in self.making:
+                    self.fail(node, f"a list or a loop inside {self.unit.arrays[x[1]].shown} that uses results of {self.unit.arrays[x[1]].shown} itself", "write the value as one expression")
                 if x[0] == "busy_get":
                     self.fail(node, f"{x[1][0].partition('@')[0]} is read while the loop is still filling it",
                               "write the value as one expression, without a list, a sort or a function that calls itself around that entry")
@@ -198,10 +207,11 @@ class Front(Loops):
         if isinstance(v, int):
             if abs(v) >= 1 << 63:
                 self.fail(n, "a number above 64 bits")
-            return ("int", v), INT
+            return ("int", int(v)), INT
         if isinstance(v, float):
-            return ("float", v), FLOAT
+            return ("float", float(v)), FLOAT
         if isinstance(v, str):
+            v = str(v)
             if v not in self.texts:
                 self.texts[v] = self.fresh("text")
             return ("var", self.texts[v]), TEXT
@@ -239,7 +249,7 @@ class Front(Loops):
         value = scope["#outside"].find(n.id)
         if isinstance(value, Unread):
             self.fail(n, f"the value of {n.id} (line {value.line}) is only known when the file runs", "naiv check, ask and c do not run a file: write the value out as numbers, texts and lists")
-        return value
+        return value.tolist() if hasattr(value, "tolist") and hasattr(value, "dtype") else value  # numpy
 
     def on_Attribute(self, n, scope):
         if isinstance(n.value, ast.Name) and n.value.id == "math" and self.means("math", scope) and n.attr in ("inf", "pi", "e", "tau"):
@@ -260,7 +270,7 @@ class Front(Loops):
             return ("floordiv" if isinstance(n.op, ast.FloorDiv) else "mod", a, b), INT
         if isinstance(n.op, ast.Pow) and FLOAT in (self.number(x, n)[1], self.number(y, n)[1]):
             a, b, _ = self.pair(x, y, n)
-            return (("fmul", a, a) if b in (("float_", ("int", 2)), ("float", 2.0)) else ("fpow", a, b)), FLOAT
+            return ("fpow", a, b), FLOAT
         if isinstance(n.op, ast.Pow):
             power = n.right.value if isinstance(n.right, ast.Constant) else None
             if not isinstance(power, int) or not 0 <= power <= 64:
@@ -314,7 +324,7 @@ class Front(Loops):
                 v, low, high, item, conditions, more, _, _ = self.source(right, scope)
                 if more is not None or item[0] == "row":
                     self.fail(n, "a search among pairs or rows")
-                self.searched(item, x, n)
+                x = self.searched(item, x, n)
                 test = self.compare("eq", False, item, x, n)
                 one = ("reduce", "any", ((v, low, high),), tuple(conditions), test, None)
                 one = one if isinstance(op, ast.In) else ("not", one)
@@ -346,6 +356,8 @@ class Front(Loops):
             self.fail(node, "a search in data that holds a nan", "test x != x to find a nan")
         if self.letter(item[0]) and not self.letter(x[0]):
             self.fail(node, "looking for a word inside a text", "only single characters can be looked for in a text")
+        # Python finds a nan in a list if it is the very same object, which nobody can tell here.
+        return (("sure", x[0]), FLOAT) if x[1] == FLOAT and x[0][0] not in ("float", "sure") else x
 
     def letter(self, e):
         """Is this certainly a single character?"""
@@ -362,6 +374,8 @@ class Front(Loops):
         return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None
 
     def on_IfExp(self, n, scope):
+        if self.is_list(n.body, scope) or self.is_list(n.orelse, scope):
+            self.fail(n, "a list chosen by a condition, used as a number", "index it, or reduce it with sum, min or max")
         return self.choose(self.holds(n.test, scope), self.expr(n.body, scope), self.expr(n.orelse, scope), n)
 
     def choose(self, test, yes, no, node):
@@ -371,6 +385,12 @@ class Front(Loops):
             a, b, t = self.pair(yes, no, node, exact=True)
         if test in (TRUE, FALSE):
             return (a if test == TRUE else b), t
+        if t in (INT, FLOAT):  # x + 5 if test else x is x + (5 if test else 0), which does not write out x twice
+            plus, none = ("add", ZERO) if t == INT else ("fadd", ("float", 0.0))
+            for base in (b, a, a[1] if a[0] == plus else None):
+                more = [none if x == base else x[2] if x[0] == plus and x[1] == base else None for x in (a, b)] if base is not None and size(base) > 3 else [None]
+                if None not in more:
+                    return (plus, base, ("if", test, *more)), t
         return ("if", test, a, b), t
 
     def on_Subscript(self, n, scope):
@@ -414,7 +434,7 @@ class Front(Loops):
             elif not self.scalar(found) and found[0] in ("busy", "gone"):
                 self.on_Name(n, scope)
             self.fail(n, f"{n.id} is not a list")
-        if isinstance(n, (ast.ListComp, ast.List)) or isinstance(n, ast.Call) and self.called(n, scope) in ("sorted", "list"):
+        if isinstance(n, (ast.ListComp, ast.List, ast.IfExp)) or isinstance(n, ast.Call) and self.called(n, scope) in ("sorted", "list"):
             return self.define(n, scope, self.fresh("list")), ()
         if isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Slice):
             return self.define(n, scope, self.fresh("list")), ()
@@ -448,8 +468,16 @@ class Front(Loops):
         """Add a list defined by an expression to the program and return its name."""
         if isinstance(n, ast.Name):
             return self.array(n, scope)[0]
+        letters = True  # is a part of a text a text?
+        if isinstance(n, ast.IfExp):
+            test = self.keep("test", (self.holds(n.test, scope), BOOL))[0]
+            sides = [("array", self.define(x, scope, self.fresh("list"))) if self.is_list(x, scope) else None for x in (n.body, n.orelse)]
+            made = self.one_list(test, *sides, n) if None not in sides else None
+            if made is None:
+                self.fail(n, "a choice between things that are not two lists of the same kind", "use an if statement")
+            return made[1]
         if isinstance(n, ast.Call) and self.called(n, scope) == "list" and len(n.args) == 1 and not n.keywords:
-            n = n.args[0]
+            n, letters = n.args[0], False
             if isinstance(n, ast.Call) or isinstance(n, ast.GeneratorExp):
                 item = ast.copy_location(ast.Name("item", ast.Load()), n)
                 n = ast.copy_location(ast.ListComp(item, [ast.comprehension(ast.Name("item", ast.Store()), n, [], 0)]) if isinstance(n, ast.Call) else ast.ListComp(n.elt, n.generators), n)
@@ -509,17 +537,24 @@ class Front(Loops):
                 body = neat(substitute(body, {v: place})) if place != ("add", ("var", v), ZERO) else body
                 made = Array(name, t, [high if low == ZERO and self.natural(high) else self.length(low, high)], "list", (v,), body, (ZERO,), shown, n.lineno)
         elif isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Slice):
-            v, low, high, (body, t), *_ = self.source(n, scope)
-            if body == "row":
-                self.fail(n, "a slice of rows")
-            i = self.fresh("i")
-            made = Array(name, t, [self.length(low, high)], "list", (i,), neat(substitute(body, {v: ("add", ("var", i), low)})), (ZERO,), shown, n.lineno)
-            made.letters = t == TEXT and body[0] == "get" and self.unit.arrays[body[1]].letters
+            v, low, high, item, *_ = self.source(n, scope)
+            i, more = self.fresh("i"), []
+            if item[0] == "row":
+                rows = self.unit.arrays[item[1]]
+                more = [self.fresh("j")]
+                item = ("get", item[1], *item[2], ("var", more[0])), rows.type
+            body, t = item
+            sizes = [self.length(low, high), *(rows.sizes[1:] if more else [])]
+            made = Array(name, t, sizes, "list", (i, *more), neat(substitute(body, {v: ("add", ("var", i), low)})), (ZERO,) * len(sizes), shown, n.lineno)
+            made.letters = letters and t == TEXT and body[0] == "get" and self.unit.arrays[body[1]].letters and not more
+            if letters and body[0] == "get":
+                made.forms = (*self.unit.arrays[body[1]].forms[len(body) - 2 - len(sizes):], "list")[:2]
         elif isinstance(n, (ast.Name, ast.Subscript)):
-            old, at = self.array(n, scope)
+            old, at_ = self.array(n, scope)
             old = self.unit.arrays[old]
-            ns = [self.fresh("i") for _ in old.sizes[len(at):]]
-            made = Array(name, old.type, old.sizes[len(at):], "list", tuple(ns), ("get", old.name, *at, *(("var", v) for v in ns)), (ZERO,) * len(ns), shown, n.lineno)
+            ns = [self.fresh("i") for _ in old.sizes[len(at_):]]
+            made = Array(name, old.type, old.sizes[len(at_):], "list", tuple(ns), ("get", old.name, *at_, *(("var", v) for v in ns)), (ZERO,) * len(ns), shown, n.lineno)
+            made.forms = ("list", *old.forms[1:]) if not letters else (*old.forms[len(at_):], "list")[:2]
         else:
             self.fail(n, "a list was expected here")
         parts = [e for e in (*made.sizes, made.body) if isinstance(e, tuple)]
@@ -575,8 +610,7 @@ class Front(Loops):
             self.assign(g.target, item if pieces is None else pieces, scope)
         for test in g.ifs:
             conditions += conjuncts(self.holds(test, scope))
-        self.unit.written |= {(binders[-1][0], c) for c in conditions}
-        return scope, binders, conditions
+        return scope, binders, [at(binders[-1][0], c) for c in conditions]
 
     def name_of(self, target, it, scope):
         """What to call the position in a loop: its own name if it is one, else `at_x` for `for x in a`."""
@@ -783,7 +817,7 @@ class Front(Loops):
                 return ("not", ("reduce", "any", tuple(binders), tuple(conditions), ("not", test), None)), BOOL
             return ("reduce", "any", tuple(binders), tuple(conditions), test, None), BOOL
         if kind == "sum" and body[1] == BOOL:
-            return ("reduce", "sum", tuple(binders), (*conditions, *conjuncts(body[0])), ONE, None), INT
+            return ("reduce", "sum", tuple(binders), (*conditions, *(at(binders[-1][0], c) for c in conjuncts(body[0]))), ONE, None), INT
         if body[1] == TEXT:
             self.fail(n, f"{kind} of text")
         e, t = self.number(body, n)
@@ -814,7 +848,7 @@ class Front(Loops):
             x = self.expr(n.args[0], scope)
             if more is not None or item[0] == "row":
                 self.fail(n, "counting rows")
-            self.searched(item, x, n)
+            x = self.searched(item, x, n)
             return ("reduce", "sum", ((v, low, high),), (*extra, self.compare("eq", False, item, x, n)), ONE, None), INT
         user = self.function_named(n.func.id, scope) if isinstance(n.func, ast.Name) else None
         if user:
@@ -878,6 +912,7 @@ class Front(Loops):
         (w, _, _), second, y = run()
         if x[1] == FLOAT and self.odd == 2:
             self.fail(n, "a set of data that holds a nan")
+        x = (("sure", x[0]), FLOAT) if x[1] == FLOAT else x
         self.unit.linear.add(w)
         before = ("reduce", "any", ((w, low, ("var", v)),), tuple(second), self.compare("eq", False, y, x, n), None)
         return "reduce", "sum", ((v, low, high),), (*first, ("not", before)), ONE, None
@@ -917,6 +952,8 @@ class Front(Loops):
             inner = self.enter(f, home)
             for a, p in zip(n.args, names):
                 inner[p] = self.argument(a, scope)
+                if self.scalar(inner[p]):  # it may be used many times
+                    inner[p] = self.shared(p, self.keep(p, inner[p]), a)
             self.foreign = frozenset(self.unit.arrays)  # changing one of these would change it for the caller too
             out = self.value(f.body, inner, f)
             if not self.scalar(out):
@@ -935,6 +972,8 @@ class Front(Loops):
         return inner
 
     def argument(self, n, scope):
+        if not isinstance(n, ast.Name) and self.is_list(n, scope):
+            return "array", self.define(n, scope, self.fresh("list"))
         try:
             name, at = self.array(n, scope) if isinstance(n, (ast.Name, ast.Subscript)) else (None, None)
         except NaivError:
@@ -985,44 +1024,43 @@ class Front(Loops):
             if before == around:
                 return table
         variables = tuple(self.fresh(a.arg) for a in f.args.args)
-        table = Array(self.fresh(name), BOOL, [], "function", variables, shown=name, line=f.lineno)
+        # Loop variables around the call that it reads are further arguments, which never change.
+        more = {v for x in around.values() for e in (x[2] if x[0] == "row" else x[1] if x[0] == "range" else x[:1] if self.scalar(x) else ()) for v in free(e)} - self.scalars()
+        variables, more = (*variables, *sorted(more)), tuple(sorted(more))
+        table = Array(self.fresh(name), BOOL, [], "function", variables, shown=name, line=f.lineno, more=more)
         self.unit.arrays[table.name] = table
         # What it returns may depend on what it returns: a truth value if that fits, else a whole number, else a float; or a text.
-        refused = None
-        for _ in range(5):
+        refused, left = None, [INT, FLOAT, TEXT]
+        for _ in range(8):
             mark = self.mark()
             self.recursive.setdefault(id(f), []).append((around, table))
             inner = self.enter(f, home)
             inner |= {a.arg: (("var", v), INT) for a, v in zip(f.args.args, variables)}
             inner["#levels"] = (*home["#levels"], inner)
+            making, self.making = self.making, self.making | {table.name}
             try:
                 out = self.value(f.body, inner, f)
                 if not self.scalar(out):
                     self.fail(f, f"{name} calls itself and returns a list or several values", "it must return one number, text or truth value")
+                if free(out[0]) - set(variables) - self.scalars():
+                    self.fail(f, f"{name} uses a value of the loop in which it is called", "pass it on as an argument")
             except NaivError as e:
                 self.back_to(mark)
-                if refused or table.type != BOOL:
-                    raise refused or e from None
-                refused, table.type = e, TEXT
+                refused = refused or e
+                if not left:
+                    raise refused from None
+                table.type = left.pop(0)
                 continue
+            finally:
+                self.making = making
             body, t = out
             if t == table.type:
                 break
             self.back_to(mark)
             table.type = t
+            left = [x for x in left if x != t]
         else:
             self.fail(f, f"{name} gives different types")
-        self.settled(f, body)
-        around_call = sorted(free(body) - set(variables) - self.scalars())
-        if around_call:  # loop variables where it is called: further arguments that never change
-            turn = {v: self.fresh(v) for v in around_call}
-            self.naturals |= {turn[v] for v in around_call if v in self.naturals}
-
-            def pass_on(e):
-                e = rebuild(e, pass_on)
-                return (*e, *(("var", v) for v in turn.values())) if e[:2] == ("call", table.name) else e
-            body = pass_on(substitute(body, {v: ("var", w) for v, w in turn.items()}))
-            table.vars, table.more = (*variables, *turn.values()), tuple(around_call)
         table.body = body
         self.unit.steps.append(table)
         return table
@@ -1041,6 +1079,8 @@ class Front(Loops):
                 self.fail(node, "a text returned in one place and a number in another")
             e, t = self.choose(test, a, b, node)
             return self.sized(e, node), t
+        texts = {word: name for name, word in self.words.items()}
+        a, b = (("array", texts[x[0][1]]) if self.scalar(x) and x[0][0] == "var" and x[0][1] in texts and y[0] == "array" else x for x, y in ((a, b), (b, a)))
         if a[0] == b[0] == "tuple" and len(a[1]) == len(b[1]):
             return "tuple", tuple(self.either(test, x, y, node) for x, y in zip(a[1], b[1]))
         made = self.one_list(test, a, b, node) if a[0] == b[0] == "array" else None
@@ -1060,8 +1100,9 @@ class Front(Loops):
         ns = tuple(self.fresh("i") for _ in like.sizes)
         sizes = [tidy(("if", test, ZERO if empty[0] else p, ZERO if empty[1] else q)) for p, q in zip(like.sizes if empty[0] else x.sizes, like.sizes if empty[1] else y.sizes)]
         places = tuple(("var", v) for v in ns)
-        body = ("get", (y if empty[0] else x).name, *places) if any(empty) else ("if", test, ("get", x.name, *places), ("get", y.name, *places))
-        made = Array(self.fresh(shown or "list"), like.type, sizes, "list", ns, body, (ZERO,) * len(ns), shown, getattr(node, "lineno", 0), letters=x.letters, frozen=frozen)
+        body = ("if", test, *(("stop",) if none else ("get", z.name, *places) for z, none in ((x, empty[0]), (y, empty[1]))))
+        forms = tuple(p if p == q else "mixed" for p, q in zip(x.forms, y.forms))
+        made = Array(self.fresh(shown or "list"), like.type, sizes, "list", ns, body, (ZERO,) * len(ns), shown, getattr(node, "lineno", 0), letters=x.letters, frozen=frozen, forms=forms)
         self.unit.arrays[made.name] = made
         self.unit.steps.append(made)
         return "array", made.name
@@ -1106,7 +1147,8 @@ class Front(Loops):
                     self.back_to(mark)
                     yes, no = self.body([*s.body, *rest], self.branch(scope), f), self.body([*s.orelse, *rest], self.branch(scope), f)
                     if yes is None or no is None or yes[0] != TRUE or no[0] != TRUE:
-                        self.fail(s, f"{f.name} can end without returning a value")
+                        names = sorted(n for n in one.keys() & other.keys() & later if self.clash(one[n], other[n]))
+                        self.fail(s, f"{', '.join(names)} holds things of different kinds after this if", "give it the same kind of value on every path")
                     return self.chain(found, (TRUE, self.either(test, yes[1], no[1], s)), s)
                 for way, t in ((yes, test), (no, ("not", test))):
                     if way is not None:
@@ -1168,7 +1210,7 @@ class Front(Loops):
             scope[target.id] = ("range", tuple(self.keep("end", (a, INT))[0] for a in self.arguments(s.value, scope)))
         elif isinstance(target, ast.Tuple) and isinstance(s.value, ast.Tuple) and len(target.elts) == len(s.value.elts):
             for t, v in zip(target.elts, [self.argument(v, scope) for v in s.value.elts]):
-                self.assign(t, v, scope)
+                self.assign(t, self.shared("value", self.keep("value", v), s) if self.scalar(v) else v, scope)
         elif not isinstance(target, ast.Name):
             self.fail(s, "this assignment")
         elif self.is_list(s.value, scope):
@@ -1176,7 +1218,7 @@ class Front(Loops):
         elif isinstance(s.value, ast.Subscript) and self.argument(s.value, scope)[0] == "row":
             scope[target.id] = self.argument(s.value, scope)
         else:
-            scope[target.id] = self.shared(target.id, self.keep(target.id, self.expr(s.value, scope)))
+            scope[target.id] = self.shared(target.id, self.keep(target.id, self.expr(s.value, scope)), s)
 
     def busy_type(self, key):
         found = self.before_loop.get(key)
@@ -1208,6 +1250,8 @@ class Front(Loops):
             return True
         if isinstance(n, (ast.ListComp, ast.List)) or isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Slice):
             return True
+        if isinstance(n, ast.IfExp):
+            return self.is_list(n.body, scope) or self.is_list(n.orelse, scope)
         if isinstance(n, ast.Call) and self.called(n, scope) in ("sorted", "list"):
             return True
         if not isinstance(n, ast.Name):
@@ -1220,7 +1264,7 @@ class Front(Loops):
     def keep(self, shown, value):
         """A local name: computed once if it takes a loop, else simply its expression."""
         e, t = value
-        if not any(x[0] in ("reduce", "call") for x in walk(e)) or free(e) - self.scalars() or any(x[0] == "busy_get" for x in walk(e)):
+        if not any(x[0] in ("reduce", "call") for x in walk(e)) or free(e) - self.scalars() or self.unfinished(e):
             return value
         name = self.fresh(shown)
         self.unit.steps.append((name, e, t))
@@ -1250,20 +1294,26 @@ class Front(Loops):
         """Make what `value` found the result."""
         self.unit.shape = "tuple" if value[0] == "tuple" else "one"
         for v in value[1] if value[0] == "tuple" else [value]:
-            if v[0] == "array" and self.unit.arrays[v[1]].kind == "input":
-                self.scope["#result"] = v
-                v = "array", self.define(own_call("list", ast.copy_location(ast.Name("#result", ast.Load()), node)), self.scope, self.fresh("result"))
-            self.unit.results.append(self.unit.arrays[v[1]] if v[0] == "array" else v)
+            self.unit.results.append(self.handed_out(v[1], node) if v[0] == "array" else v)
+
+    def handed_out(self, name, node):
+        """A list that Python gets back: a copy if it is one of the arguments."""
+        array = self.unit.arrays[name]
+        if array.forms[0] not in ("list", "tuple") or len(array.sizes) == 2 and array.forms[1] not in ("list", "tuple"):
+            self.fail(node, "a result that is not a list or a tuple", "return list(...) of it")
+        if array.kind == "input":
+            self.scope["#result"] = "array", name
+            copy = self.define(own_call("list", ast.copy_location(ast.Name("#result", ast.Load()), node)), self.scope, self.fresh("result"))
+            self.unit.arrays[copy].forms, self.unit.arrays[copy].letters = array.forms, array.letters
+            return self.unit.arrays[copy]
+        return array
 
     def result(self, n, scope):
         parts = n.elts if isinstance(n, ast.Tuple) else [n]
         self.unit.shape = "tuple" if isinstance(n, ast.Tuple) else "one"
         for p in parts:
             if self.is_list(p, scope):
-                name = self.define(p, scope, self.fresh("result"))
-                if self.unit.arrays[name].kind == "input":  # one of the arguments: hand out a copy
-                    name = self.define(own_call("list", p), scope, self.fresh("result"))
-                self.unit.results.append(self.unit.arrays[name])
+                self.unit.results.append(self.handed_out(self.define(p, scope, self.fresh("result")), p))
             elif isinstance(p, ast.Tuple):
                 self.fail(p, "a tuple inside a result")
             else:

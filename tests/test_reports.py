@@ -163,8 +163,15 @@ def made(source):
     return f
 
 
+@pytest.fixture(params=["patient", "eager"])
+def way(request, monkeypatch):
+    """Run a test twice: as it is, and with every faster way started at once."""
+    if request.param == "eager":
+        monkeypatch.setenv("NAIV_OPT", "-O0 -DEAGER")
+
+
 @pytest.mark.parametrize("name", AGREE)
-def test_agrees(name):
+def test_agrees(name, way):
     source, *inputs = AGREE[name]
     f = made(source)
     for args in inputs:
@@ -176,7 +183,7 @@ def test_agrees(name):
 
 
 @pytest.mark.parametrize("name", MAY_REFUSE)
-def test_agrees_or_refuses(name):
+def test_agrees_or_refuses(name, way):
     source, *inputs = MAY_REFUSE[name]
     f = made(source)
     for args in inputs:

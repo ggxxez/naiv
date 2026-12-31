@@ -82,6 +82,8 @@ def unusual(f):
     """Why random arguments cannot be made up for a function, or None."""
     if f.tree.args.kwonlyargs or f.tree.args.vararg or f.tree.args.kwarg or f.tree.args.posonlyargs:
         return "only plain parameters are supported"
+    if getattr(f.tree, "strange", False):
+        return "a decorator that naiv does not know; only fast, cache and lru_cache can be above a function"
     for n in ast.walk(f.tree):
         value = f.function.__globals__.get(n.id) if isinstance(n, ast.Name) else None
         if isinstance(value, Unread):

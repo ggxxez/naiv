@@ -17,7 +17,7 @@ import random
 import sys
 import time
 
-os.environ.setdefault("NAIV_OPT", "-O0")
+OPTIONS = os.environ.setdefault("NAIV_OPT", "-O0")
 
 from wild import Wild, data  # noqa: E402
 
@@ -204,6 +204,15 @@ ERRORS = IndexError, ValueError, ZeroDivisionError, RecursionError, OverflowErro
 
 def one(seed, runs=12, mark=lambda who: None, wild=None):
     """(verdict, how, program, inputs, naiv's answer, Python's answer). Odd seeds make programs of the wild kind."""
+    # On small data naiv would never start its faster ways. Three programs out of four are told to do so at once.
+    os.environ["NAIV_OPT"] = OPTIONS + (" -DEAGER" if seed // 2 % 4 else "")
+    try:
+        return compared(seed, runs, mark, wild)
+    finally:
+        os.environ["NAIV_OPT"] = OPTIONS
+
+
+def compared(seed, runs, mark, wild):
     r = random.Random(seed)
     wild = seed % 2 == 1 if wild is None else wild
     text = Wild(r).program() if wild else Maker(r).program()

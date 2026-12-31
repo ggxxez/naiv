@@ -25,7 +25,8 @@ ERRORS = {1: (IndexError, "list index out of range"), 2: (ZeroDivisionError, "di
           4: (ValueError, "min() or max() of nothing, and no default"), 5: (RecursionError, "a function keeps calling itself"), 6: (MemoryError, "there is not enough memory"),
           7: (NaivError, "a table entry is read before the loop has filled it, or a loop fills it from a negative index on"),
           9: (OverflowError, "a whole number above 2**53 meets a float, which cannot hold it exactly"),
-          10: (ValueError, "the root of a negative number"), 11: (OverflowError, "a power is too large for a float"), 12: (RecursionError, "a function keeps calling itself")}
+          10: (ValueError, "the root of a negative number"), 11: (OverflowError, "a power is too large for a float"), 12: (RecursionError, "a function keeps calling itself"),
+          14: (NaivError, "a nan is sorted, or looked for in a list")}
 MEMORY, ODD = 6, 8  # out of memory; an infinity or a nan in the data
 
 
@@ -55,10 +56,12 @@ def build(source: str):
 
 def compiled(source: str) -> str:
     cc = compiler()
-    flags = [*os.environ.get("NAIV_OPT", "-O2").split(), "-march=native", "-shared", "-fPIC", "-w", "-fno-math-errno", "-ffp-contract=off", "-lm", "-lpthread"]
+    speed = "-O2" if source.count("\n") < 6000 else "-O1"  # clang takes minutes for very long functions
+    flags = [*os.environ.get("NAIV_OPT", speed).split(), "-march=native", "-shared", "-fPIC", "-w", "-fno-math-errno", "-fno-builtin-pow", "-ffp-contract=off", "-lm", "-lpthread"]
     key = hashlib.sha256("\0".join([cc, *flags, source]).encode()).hexdigest()[:32]
     folder = pathlib.Path(os.environ.get("NAIV_CACHE") or pathlib.Path.home() / ".cache" / "naiv")
     folder.mkdir(parents=True, exist_ok=True)
+    folder = folder.resolve()  # a plain file name would be looked for among the system's libraries
     target = folder / f"{key}.so"
     if not target.exists():
         mine = f"{key}.{os.getpid()}.{secrets.token_hex(4)}"
@@ -94,7 +97,7 @@ def kind_of(name, value, note=None):
             flat = [x for r in value for x in r]
         elif not len(value) and wanted[0] == 2:
             rows = 0
-        types = {type(x) for x in flat} if not isinstance(value, range) else {int}
+        types = {type(x) for x in flat} if not isinstance(value, range) else {int} if value else set()
         t = TEXT if types == {str} else FLOAT if float in types and types <= {int, float, bool} else BOOL if types == {bool} else INT if types <= {int, bool} else None
         if t is None:
             raise NaivError(f"{shown} holds {', '.join(sorted(x.__name__ for x in types))}", hint="lists may hold whole numbers, floats or strings, but not a mixture")
@@ -107,11 +110,16 @@ def kind_of(name, value, note=None):
         sizes = [("var", f"{name}_n0")]
         if rows is not None:  # rows of a few items are points or pairs, and their length is part of the program
             sizes.append(("int", rows) if rows <= 8 else ("var", f"{name}_n1"))
-        return Array(name, t, sizes)
+        return Array(name, t, sizes, whole=t == FLOAT and bool({int, bool} & types), forms=tuple(form(x) for x in (value, value[0] if rows is not None and len(value) else [])))
     raise NaivError(f"{shown} is a {type(value).__name__}", hint="arguments may be numbers, strings, lists, and lists of equally long lists")
 
 
 EXACT = 1 << 53
+
+
+def form(value):
+    """What kind of sequence a value is."""
+    return next((t.__name__ for t in (list, tuple, range, array) if isinstance(value, t)), "list")
 
 
 @functools.lru_cache(maxsize=1000)
@@ -176,21 +184,28 @@ class Outside:
         """Is everything that was looked up still what it was?"""
         for outside, name, value in used:
             now = outside.raw(name)
-            if now is not value and not (type(now) is type(value) and isinstance(now, (bool, int, float, str, list, tuple)) and now == value):
+            if now is not value and not alike(now, value):
                 return False
         return True
+
+
+def alike(x, y):
+    """Are two constants the same, with the same types?"""
+    if type(x) is not type(y) or not isinstance(x, (bool, int, float, str, list, tuple)):
+        return False
+    return len(x) == len(y) and all(map(alike, x, y)) if isinstance(x, (list, tuple)) else x == y
 
 
 class Program:
     """One function compiled for one combination of argument types."""
 
-    def __init__(self, tree: ast.FunctionDef, kinds, outside=None, fast=True, naturals=(), odd=0):
+    def __init__(self, tree: ast.FunctionDef, kinds, outside=None, fast=True, naturals=(), odd=0, whole=False):
         from .plan import Planner
         self.unit = Front(kinds, outside, naturals, odd).function(tree)
         self.used = outside.used if outside else []
         self.given = len(kinds)
         self.gen = Gen(self.unit, None)
-        self.gen.odd = odd
+        self.gen.odd, self.gen.whole = odd, whole or any(a.whole for a in self.unit.arrays.values())
         if fast and not odd:
             self.gen.planner = Planner(self.gen)
         self.source = self.gen.program()
@@ -202,7 +217,7 @@ class Program:
     def report(self) -> dict:
         """What the compiler did, as plain data."""
         steps = list(dict.fromkeys(n["how"] for n in self.notes))
-        logs = self.gen.sorts or any(w in s for s in steps for w in ("sorted", "tree", "sweep", "wavelet", "convolution"))
+        logs = self.gen.sorts or any(w in s for s in steps for w in ("sorted", "tree", "sweep", "wavelet", "convolution", "table of"))
         return {"as_written": growth(self.written, self.gen.sorts and self.written == 1),
                 "runs_in": growth(self.runs, logs and (self.runs < self.written or self.runs == 1)), "faster": self.runs < self.written, "steps": steps,
                 "why_not": self.why_not() if self.runs > 1 else []}
@@ -262,11 +277,12 @@ class Program:
         if isinstance(r, Array):
             n, m = cell.n[0], cell.n[1] if len(r.sizes) == 2 else None
             t = ctypes.c_double if r.type == FLOAT else ctypes.c_int64 if r.type != BOOL else ctypes.c_int
-            data = (t * (n * (m or 1) if m is not None else n)).from_address(cell.p) if n else []
+            data = (t * (n * m if m is not None else n)).from_address(cell.p) if n and m != 0 else []
             data = [bool(x) for x in data] if r.type == BOOL else [words[x] for x in data] if r.type == TEXT else list(data)
             if r.letters:
                 return "".join(data)
-            return data if m is None else [data[k * m:(k + 1) * m] for k in range(n)]
+            outer, inner = (tuple if x == "tuple" else list for x in r.forms)
+            return outer(data) if m is None else outer(inner(data[k * m:(k + 1) * m]) for k in range(n))
         return cell.f if r[1] == FLOAT else bool(cell.i) if r[1] == BOOL else words[cell.i] if r[1] == TEXT else cell.i
 
 
@@ -310,9 +326,12 @@ class Fast:
         kinds = [(n, kind_of(f"{n}_p", v, self.notes().get(n))) for n, v in arguments.items()]
         # Whether a number is negative decides what a[i:i + k] means, so each sign gets its own program.
         naturals = {n for n, v in arguments.items() if isinstance(v, int) and v >= 0}
-        key = naive, odd, tuple((n, (k, n in naturals) if isinstance(k, str) else (k.type, k.letters, len(k.sizes), k.sizes[-1])) for n, k in kinds)
+        # Whole numbers that become floats, because the annotation says so or because there is a float among them, are watched: a float cannot
+        # hold what they may grow into.
+        whole = any(k == FLOAT and isinstance(v, int) or isinstance(k, Array) and k.whole for (_, k), v in zip(kinds, arguments.values()))
+        key = naive, odd, whole, tuple((n, (k, n in naturals) if isinstance(k, str) else (k.type, k.letters, len(k.sizes), k.sizes[-1], k.forms)) for n, k in kinds)
         if key not in self.programs or not Outside.same(self.programs[key].used):
-            self.programs[key] = Program(self.tree, kinds, Outside(self.function, []), not (self.naive or naive), naturals, odd)
+            self.programs[key] = Program(self.tree, kinds, Outside(self.function, []), not (self.naive or naive), naturals, odd, whole)
         return self.programs[key]
 
     def notes(self):
@@ -327,7 +346,8 @@ class Fast:
         try:
             return self.compiled(arguments)(values)
         except Odd:  # with an infinity or a nan in the data, only the order that Python takes gives what Python gives
-            return self.compiled(arguments, odd=2 if any(has_nan(v) for v in values) else 1)(values)
+            given = self.compiled(arguments).unit.given.values()
+            return self.compiled(arguments, odd=2 if any(has_nan(v) for v in (*values, *given)) else 1)(values)
         except MemoryError:  # the faster algorithms need more room than the loops do
             if self.naive:
                 raise
@@ -347,7 +367,15 @@ def load(path):
     """The functions of a Python file, without running the file: a list of Fast objects in order, by name."""
     with tokenize.open(path) as f:
         tree = ast.parse(f.read(), str(path))
-    space, out, kept, unread = {"__name__": "naiv_program"}, [], [], {}
+    space, out, kept, unread, same = {"__name__": "naiv_program"}, [], [], {}, {}
+    functions, indirect = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}, set()
+
+    def lose(names, line):
+        """From here on nobody knows what these names hold, nor what other names for the same list do."""
+        for n in names:
+            indirect.update(same.get(n, set()) - names - unread.keys())
+            unread.update({m: Unread(line) for m in same.get(n, {n})})
+        indirect.difference_update(names)
     for s in tree.body:
         if isinstance(s, (ast.Import, ast.ImportFrom)):
             names = [a.name for a in s.names] if isinstance(s, ast.Import) else [s.module]
@@ -355,19 +383,26 @@ def load(path):
                 raise NaivError(f"import of {', '.join(map(str, names))}", s.lineno, "a naiv program may only import functools, itertools, math and typing")
             kept.append(s)
         elif isinstance(s, ast.FunctionDef):
+            s.strange = any(ast.unparse(d).split("(")[0].rpartition(".")[2] not in ("fast", "cache", "lru_cache") for d in s.decorator_list)
             s.decorator_list = []
             kept.append(s)
-        elif isinstance(s, (ast.Assign, ast.AnnAssign)) and s.value is not None and plain(s.value) and not {n.id for n in ast.walk(s.value) if isinstance(n, ast.Name)} & unread.keys():
+            unread.pop(s.name, None)
+            if s.strange:
+                lose({s.name}, s.lineno)
+        elif isinstance(s, (ast.Assign, ast.AnnAssign)) and s.value is not None and plain(s.value) and not (names_in(s.value) & unread.keys()):
             kept.append(s)
-            for n in written(s):
+            new = written(s)
+            for n in new:
                 unread.pop(n, None)
-        else:  # not run, so nobody knows what the names it changes hold from here on
-            unread |= {n: Unread(s.lineno) for n in written(s)}
+            group = set().union(new, *(same.get(n, {n}) for n in names_in(s.value) - {"math"}))
+            for n in group:
+                same[n] = group
+        elif not fast_again(s):  # not run, so nobody knows what the names it changes hold from here on
+            lose(written(s) | changed(s, functions), s.lineno)
     try:
         exec(compile(ast.Module(kept, []), str(path), "exec"), space)
-    except (NameError, ArithmeticError, TypeError, ValueError, AttributeError) as e:
+    except (NameError, ArithmeticError, TypeError, ValueError, AttributeError, IndexError) as e:
         raise NaivError(f"the file cannot be loaded: {e}", hint="outside its functions, a file may only define constants made of numbers, texts and lists") from None
-    space |= unread
     for s in kept:
         if isinstance(s, ast.FunctionDef) and inspect.isfunction(space.get(s.name)):
             space[s.name]._naiv_tree = s
@@ -377,17 +412,30 @@ def load(path):
             functools.update_wrapper(f, space[s.name])
             f.function, f.naive, f.programs, f.tree, f.signature = space[s.name], False, {}, s, inspect.signature(space[s.name])
             out.append(f)
+    space |= {n: x for n, x in unread.items() if n not in indirect or isinstance(space.get(n), (list, tuple))}
     return out
+
+
+def names_in(n):
+    return {x.id for x in ast.walk(n) if isinstance(x, ast.Name)}
+
+
+def fast_again(s):
+    """Is this statement `f = fast(f)`, or what a file does only when it is run?"""
+    if isinstance(s, ast.If) and isinstance(s.test, ast.Compare) and ast.unparse(s.test).replace('"', "'") in ("__name__ == '__main__'", "'__main__' == __name__") and not s.orelse:
+        return True
+    return isinstance(s, ast.Assign) and isinstance(s.value, ast.Call) and ast.unparse(s.value.func).rpartition(".")[2] in ("fast", "cache") \
+        and len(s.value.args) == 1 and ast.unparse(s.value.args[0]) == ast.unparse(s.targets[0])
 
 
 def written(s):
     """The names that a statement outside the functions of a file gives a value to, or may change."""
-    if isinstance(s, ast.If) and isinstance(s.test, ast.Compare) and isinstance(s.test.left, ast.Name) and s.test.left.id == "__name__":
-        return set()  # what a file does when it is run, not when it is read
     out = set()
     for n in ast.walk(s):
-        if isinstance(n, ast.ClassDef):
+        if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             out.add(n.name)
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            out |= {(a.asname or a.name).partition(".")[0] for a in n.names}
         elif isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
             out.add(n.id)
         elif isinstance(n, (ast.Subscript, ast.Attribute)) and (not isinstance(n.ctx, ast.Load) or isinstance(n, ast.Attribute)):
@@ -396,6 +444,26 @@ def written(s):
             if isinstance(n, ast.Name):
                 out.add(n.id)
     return out - {"math", "itertools", "functools", "typing"}
+
+
+def changed(s, functions):
+    """The names that a statement may change through the functions of the file that it calls."""
+    out, todo, seen = set(), [s], set()
+    while todo:
+        n = todo.pop()
+        for x in ast.walk(n):
+            if isinstance(x, ast.Global):
+                out |= set(x.names)
+            if isinstance(x, ast.Call) and isinstance(x.func, ast.Name) and x.func.id in functions and x.func.id not in seen:
+                f = functions[x.func.id]
+                seen.add(f.name)
+                todo.append(f)
+                own = {n.id for n in ast.walk(f) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+                touched = set().union(*map(written, f.body)) - own
+                out |= touched
+                if touched & {a.arg for a in f.args.args}:  # it changes a list that it is given, which may be any that is mentioned here
+                    out |= names_in(s) | names_in(f)
+    return out
 
 
 def plain(n):

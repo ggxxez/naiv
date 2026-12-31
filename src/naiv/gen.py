@@ -8,7 +8,7 @@ from __future__ import annotations
 import sys
 from collections import namedtuple
 
-from .core import ONE, ZERO, bound, children, combine, constant, expression, first_hit, fold_and, fold_or, free, moves, poly, tables, tidy, walk
+from .core import ONE, ZERO, bound, children, combine, constant, expression, first_hit, free, home, moves, poly, tables, tidy, walk
 from .front import BOOL, FLOAT, INT, Array, Unit
 from .plan import Loop
 
@@ -18,7 +18,7 @@ Total = namedtuple("Total", "kind type name exact", defaults=(False,))
 
 C_TYPE = {INT: "i64", FLOAT: "f64", BOOL: "int", "text": "i64"}
 COMPARE = {"lt": "<", "le": "<=", "eq": "==", "ne": "!=", "flt": "<", "fle": "<=", "feq": "==", "fne": "!="}
-FLOATS = {"float", "float_", "exact", "ratio", "fpow", "fadd", "fsub", "fmul", "div", "fneg", "fabs", "fmin2", "fmax2", "sqrt"}
+FLOATS = {"float", "sure", "float_", "exact", "ratio", "fpow", "fadd", "fsub", "fmul", "div", "fneg", "fabs", "fmin2", "fmax2", "sqrt"}
 CHECKED = {"add": "add", "sub": "sub", "mul": "mul"}
 MOST = 1 << 34  # entries in one list
 TABLE = 1 << 26  # entries in the table of a recursive function; beyond that each result is kept when it is asked for
@@ -29,20 +29,29 @@ class Gen:
         self.unit, self.planner = unit, planner
         self.types = {n: k for n, k in unit.params if isinstance(k, str)} | {n: "text" for n, k in unit.params if isinstance(k, tuple)}
         self.arrays = unit.arrays
-        self.globals, self.functions, self.main = [], [], []
+        self.globals, self.functions, self.resets, self.main = [], [], [], []
         self.lines = self.main
         self.count = 0
         self.label = "failed"
-        self.lets = set()  # scalars computed beforehand; one that failed is an error only where the program reads it
-        self.failing = set()  # lists made by the program, whose length may have failed
+        # Scalars and lists that the program computes on the way. Each has a function that makes it when it is first needed; one that failed, or
+        # was never made, is an error only where the program reads it.
+        self.lets = {s[0] for s in unit.steps if isinstance(s, tuple)}
+        self.failing = {s.name for s in unit.steps if not isinstance(s, tuple) and s.kind != "function"}
+        self.types |= {s[0]: s[2] for s in unit.steps if isinstance(s, tuple)}
+        self.steps = {(s[0] if isinstance(s, tuple) else s.name): s for s in unit.steps}
+        self.owner = {s[1]: a.name for a in self.arrays.values() if a.kind == "collected" for s in a.sizes}
+        self.asking = True  # whether the code being written has to see to it that what it reads is there
+        self.have = set()  # what is there for certain at this place
         self.loops = []  # the C loops around the code being written
-        self.prologue = []  # lines that run before the current statement
+        self.meter = None  # (a line that counts one more step of a loop, whether it also counts those of loops inside)
+        self.strict = False  # whether items are looked at in another order than Python's, so that a nan must not come up
         self.building, self.building_vars = set(), set()  # the recursive function whose table is being filled
         self.notes = []  # what the optimiser did, for `naiv check`
         self.sorts = False  # whether anything is sorted
         self.odd = False  # whether infinities and nans are allowed in the data
+        self.whole = False  # whether some floats are whole numbers in Python, so that none may grow beyond what a float holds exactly
         self.deepest = 0  # most loops around one another that the compiled program runs, when all goes well
-        self.used = {}  # step -> the test under which the results need it, or None if they always do
+        self.used = set()  # the steps that the results depend on
 
     # --- writing C ----------------------------------------------------------------------------------------------------
 
@@ -102,6 +111,15 @@ class Gen:
         context: the loops around e, outermost first, as (variable, low, high).
         """
         k = e[0]
+        top = self.asking and not self.loops
+        if top and k in ("var", "get", "call", "reduce"):
+            self.need(e)
+        if k == "at":
+            return self.ex(e[2], context)
+        if k == "sure":
+            a = self.ex(e[1], context)
+            self.put(f"if (unlikely({a} != {a})) {self.fail('E_NAN')}")
+            return a
         if k == "int":
             if not -(1 << 63) <= e[1] < 1 << 63:
                 self.put(self.fail("E_OVERFLOW"))
@@ -127,7 +145,7 @@ class Gen:
             return self.ex(("sub", ZERO, e[1]), context)
         if k in ("fadd", "fsub", "fmul"):
             a, b = self.ex(e[1], context), self.ex(e[2], context)
-            return self.let("f64", f"{a} {'+-*'[('fadd', 'fsub', 'fmul').index(k)]} {b}")
+            return self.held(self.let("f64", f"{a} {'+-*'[('fadd', 'fsub', 'fmul').index(k)]} {b}"))
         if k == "div":
             a, b = self.ex(e[1], context), self.ex(e[2], context)
             self.put(f"if (unlikely({b} == 0)) {self.fail('E_ZERO')}")
@@ -146,7 +164,7 @@ class Gen:
             self.put(f"if (unlikely({a} == 0 && {b} < 0)) {self.fail('E_ZERO')}", f"if (unlikely({a} < 0 && {b} != floor({b}))) {self.fail('E_ROOT')}")
             t = self.let("f64", f"pow({a}, {b})")
             self.put(f"if (unlikely(isinf({t}) && !isinf({a}) && !isinf({b}))) {self.fail('E_LARGE')}")
-            return t
+            return self.held(t)
         if k in ("floordiv", "mod"):
             a, b = self.ex(e[1], context), self.ex(e[2], context)
             if e[2][0] == "int" and e[2][1] > 0:
@@ -179,15 +197,19 @@ class Gen:
         if k == "not":
             return self.let("int", f"!{self.ex(e[1], context)}")
         if k in ("and", "or"):
-            t = self.let("int", self.ex(e[1], context))
+            t, have = self.let("int", self.ex(e[1], context)), set(self.have)
             self.put(f"if ({'' if k == 'and' else '!'}{t}) {{")
             self.put(f"{t} = {self.ex(e[2], context)};", "}")
+            self.have = have
             return t
         if k == "if":
             test, t = self.ex(e[1], context), self.fresh()
+            have = set(self.have)
             self.put(f"{C_TYPE[self.type(e)]} {t};", f"if ({test}) {{")
             self.put(f"{t} = {self.ex(e[2], context)};", "} else {")
+            self.have = set(have)
             self.put(f"{t} = {self.ex(e[3], context)};", "}")
+            self.have = have
             return t
         if k == "get":
             return self.element(e, context)
@@ -205,6 +227,97 @@ class Gen:
             self.put(f"if (unlikely({a} != {a})) {self.fail('E_FLOAT')}")
             return self.let("i64", f"float_key({a})")
         raise AssertionError(e)
+
+    def held(self, x):
+        """A float that stands for a whole number in Python must not be larger than a float can tell apart."""
+        if self.whole:
+            self.put(f"if (unlikely(fabs({x}) > 0x1p53)) {self.fail('E_FLOAT')}")
+        return x
+
+    # --- what is made when it is first needed -------------------------------------------------------------------------
+
+    def lazily(self, name, lines):
+        """A function that runs some lines once, the first time that something needs what they make. It has memory of its own."""
+        self.globals.append(f"static Arena {name}_arena; static int {name}_done; static void {name}_make(void);")
+        self.resets.append(f"{name}_done = 0;")
+        self.functions.append((f"static void {name}_make(void) {{", [
+            f"{name}_done = 1; Arena *outside = use(&{name}_arena);", *lines, f"arena = outside; {name}_done = 2;"]))
+
+    def need(self, *found, unless=None):
+        """Have the values, lists and tables made that these expressions read. One that is read only under a test is made under that test, so
+        that nothing is computed that Python would not get to."""
+        self.fetch([w for e in found for w in self.wants(e, self.have)])
+
+    def fetch(self, wanted):
+        for w in sorted(wanted, key=lambda w: isinstance(w, tuple) + 2 * (isinstance(w, str) and not isinstance(self.steps[w], tuple) and self.steps[w].kind == "function")):
+            if isinstance(w, str):
+                self.put(f"if (!{w}_done) {w}_make();")
+                continue
+            test, yes, no = w
+            t, unsure = self.fresh(), self.fresh("unsure")
+            self.put(f"int {t} = -1;", "{")
+            asking, self.asking = self.asking, False
+            with self.Into(self, self.lines, unsure):
+                self.put(f"{t} = {self.ex(test)};")
+            self.asking = asking
+            self.put("}", f"if (0) {{ {unsure}: error = OK; }}")  # then the test fails where it stands, too
+            for value, more in ((1, yes), (0, no)):
+                if more:
+                    self.put(f"if ({t} == {value}) {{")
+                    self.fetch(more)
+                    self.put("}")
+
+    def wants(self, e, have):
+        """What has to be made for an expression: names, or (test, what is needed if it holds, what is needed if not)."""
+        k = e[0]
+        if k in ("get", "call", "var"):
+            return [w for x in e[2:] for w in self.wants(x, have)] + self.wanted(e[1], have)
+        if k in ("if", "and", "or"):
+            first = self.wants(e[1], have)
+            one, other = set(have), set(have)
+            yes, no = self.wants(e[2], one), self.wants(e[3], other) if k == "if" else []
+            if k == "or":
+                yes, no = no, yes
+            if not yes and not no:
+                return first
+            if self.settled(e[1]):
+                return [*first, (e[1], yes, no)]
+            have |= one | other
+            return [*first, *yes, *(w for w in no if w not in yes)]
+        return [w for x in children(e) for w in self.wants(x, have)]
+
+    def wanted(self, name, have):
+        """A step by name, and for a recursive function also what it reads."""
+        name = self.owner.get(name, name)
+        if name in have or name not in self.steps:
+            return []
+        have.add(name)
+        step = self.steps[name]
+        return [*([] if isinstance(step, tuple) or step.kind != "function" else self.wants(step.body, have)), name]
+
+    def settled(self, test):
+        """Can a test be made before any loop starts, and at next to no cost?"""
+        return free(test) <= self.known() and not any(x[0] in ("reduce", "call", "stop") for x in walk(test))
+
+    def known(self):
+        """Names that have a value outside of all loops."""
+        if not hasattr(self, "_known"):
+            self._known = {n for n, k in self.unit.params if not isinstance(k, Array)} | self.lets | {s[1] for a in self.arrays.values() for s in a.sizes if s[0] == "var"}
+        return self._known
+
+    def reachable(self):
+        """The steps that the results depend on."""
+        found = set()
+        todo = [r.name if isinstance(r, Array) else r[0] for r in self.unit.results]
+        while todo:
+            x = todo.pop()
+            for name in ([x] if isinstance(x, str) else [y[1] for y in walk(x) if y[0] in ("get", "call", "var")]):
+                name = self.owner.get(name, name)
+                if name in self.steps and name not in found:
+                    found.add(name)
+                    s = self.steps[name]
+                    todo += [s[1]] if isinstance(s, tuple) else [*s.sizes, *([s.body] if s.body is not None else [])]
+        return found
 
     def element(self, e, context):
         a = self.arrays[e[1]]
@@ -297,7 +410,17 @@ class Gen:
         elif total.kind == "list":
             self.put(f"if ({n}_n0 == {n}_cap) {{ {C_TYPE[total.type]} *more = keep((({n}_cap = {n}_cap * 2 + 16)) * 8); memcpy(more, {n}, {n}_n0 * 8); {n} = more; }}", f"{n}[{n}_n0++] = {x};")
         else:
+            if self.strict and total.type == FLOAT:  # which one of a nan and a number is the smaller depends on the order
+                self.put(f"if (unlikely({x} != {x})) {self.fail('E_FLOAT')}")
             self.put(f"if (!{n}_any || {x} {'<' if total.kind == 'min' else '>'} {n}) {{ {n} = {x}; {n}_any = 1; }}")
+
+    def twin(self, total):
+        """Another accumulator that goes on from what this one has found."""
+        other = total._replace(name=self.fresh("total"))
+        ctype = "int" if total.kind == "any" else "i128" if total.kind == "sum" and total.type != FLOAT else C_TYPE[total.type]
+        parts = [("", ctype), *([("_any", "int")] if total.kind in ("min", "max") else [("_c", "f64")] if total.exact else [])]
+        self.put(" ".join(f"{t} {other.name}{p} = {total.name}{p};" for p, t in parts))
+        return other, " ".join(f"{total.name}{p} = {other.name}{p};" for p, _ in parts)
 
     def add_product(self, total, amount, factor, outer, context):
         """Add a C expression times a constant times an expression of the outer variables."""
@@ -349,6 +472,8 @@ class Gen:
             return t
         if total.exact:
             self.put(f"if ({n}_c != 0 && isfinite({n}_c)) {n} += {n}_c;")
+        if total.kind == "sum":
+            self.held(n)
         if total.kind in ("min", "max"):
             self.put(f"if (!{n}_any) {{")
             self.put(f"{n} = {self.ex(default, context)};" if default else self.fail("E_EMPTY"))
@@ -358,11 +483,11 @@ class Gen:
     def harmless(self, e, context):
         """Certain not to stop with an error, apart from overflow."""
         k = e[0]
-        if k in ("call", "reduce", "div", "ratio", "exact", "fpow", "stop", "sqrt", "fkey") or k in ("floordiv", "mod") and not (e[2][0] == "int" and e[2][1]):
+        if k in ("call", "reduce", "div", "ratio", "exact", "fpow", "stop", "sqrt", "fkey", "sure") or k in ("floordiv", "mod") and not (e[2][0] == "int" and e[2][1]):
             return False
         if k == "get":
             a = self.arrays[e[1]]
-            if a.kind in ("list", "collected") or not all(self.inside(i, a, d, context) for d, i in enumerate(e[2:])):
+            if a.kind != "input" or not all(self.inside(i, a, d, context) for d, i in enumerate(e[2:])):
                 return False
         return all(self.harmless(x, context) for x in children(e))
 
@@ -371,14 +496,22 @@ class Gen:
         _, kind, binders, conditions, body, _ = e
         done, inner, waiting, start, held = self.fresh("done"), context, list(conditions), [], False
         later = {b[0] for b in binders}
+        meter = self.meter
+        self.meter = meter if meter and meter[1] else None
         self.put(start)
+        # Conditions run as early as they can, in the order they are written, but one that could stop with an error does not leave the place
+        # where it is written, because Python might never get to it.
+        early = False
+        while waiting and home(waiting[0]) is not None and home(waiting[0]) not in later and not free(waiting[0]) & later:
+            self.put(f"if (!{self.ex(waiting.pop(0), context)}) goto {done};")
+            early = True
         for v, lo, hi in binders:
             self.open(v, lo, hi, context=inner, up=not v.endswith("_down"))
+            if meter:
+                self.put(meter[0])
             inner = (*inner, (v, lo, hi))
             later -= {v}
-            # Conditions run as early as they can, in the order they are written. One that could stop with an error is not moved out of
-            # the loop it is written in, because Python might never get to it.
-            while waiting and not free(waiting[0]) & later and (not later or (v, waiting[0]) in self.unit.written or self.harmless(waiting[0], inner)):
+            while waiting and not free(waiting[0]) & later and (not later or home(waiting[0]) not in (None, *later) or self.harmless(waiting[0], inner)):
                 self.put(f"if (!{self.ex(waiting.pop(0), inner)}) continue;")
         if not binders:  # every variable was solved for: one candidate, if its conditions hold
             self.put("do {")
@@ -392,9 +525,10 @@ class Gen:
             self.put(f"goto {done};")
         if not binders:
             self.put("} while (0);")
+        self.meter = meter
         for _ in binders:
             held |= self.close()
-        if kind == "any" or first:
+        if kind == "any" or first or early:
             self.put(f"{done}:;")
             if held:  # leaving early has skipped giving back what the inner loops took
                 mark = self.fresh("mark")
@@ -410,35 +544,20 @@ class Gen:
                 self.globals.append("static i64 " + ", ".join(f"{name}_n{d}" for d in range(len(kind.sizes))) + ";")
             else:
                 self.globals.append(f"static {C_TYPE[self.types[name]]} {name};")
-        self.used = self.needed()
+        self.used = self.reachable()
+        self.put(self.resets)
         for step in self.unit.steps:
             name = step[0] if isinstance(step, tuple) else step.name
             if name not in self.used:
                 continue
-            self.statement()
-            if self.used[name] is None or not isinstance(step, tuple) and step.kind == "function":  # tables are filled when they are asked for
+            lines, self.have = [], set()
+            with self.Into(self, lines, "failed"):
                 self.step(step)
-                continue
-            # A value that Python may never get to: find out first. Reading it anyway would be a mistake of ours, and ends with a refusal.
-            go, unsure = self.fresh("go"), self.fresh("unsure")
-            self.put(f"int {go} = 1;", "{")
-            with self.Into(self, self.lines, unsure):
-                self.put(f"{go} = {self.ex(self.used[name])};")
-            self.put("}", f"if (0) {{ {unsure}: error = OK; }}")
-            if isinstance(step, tuple):
-                self.put(f"{name}_bad = E_ORDER;")
-            else:
-                self.put(*(f"{self.size(step, d)} = 0;" for d in range(len(step.sizes))), f"{name}_fail = E_ORDER;")
-            made = dict(self.planner.made) if self.planner else None
-            self.put(f"if ({go}) {{")
-            self.statement()
-            self.step(step)
-            self.put("}")
-            if self.planner:
-                self.planner.made = made
+            self.lazily(name, lines)
+        self.have = set()
         for k, r in enumerate(self.unit.results):
-            self.statement()
             if isinstance(r, Array):
+                self.fetch(self.wanted(r.name, self.have))
                 cells = " * ".join(self.size(r, d) for d in range(len(r.sizes)))
                 self.put(f"if ({r.name}_fail) {self.fail(r.name + '_fail')}", f"for (i64 i = 0; i < {cells}; i++) if ({r.name}_bad && {r.name}_bad[i]) {self.fail(f'{r.name}_bad[i]')}",
                          f"out[{k}].p = {r.name}; out[{k}].type = {'if'.index('f' if r.type == FLOAT else 'i')};",
@@ -453,14 +572,13 @@ class Gen:
         """One value or list that the program computes on the way."""
         if isinstance(step, tuple):
             name, e, t = step
-            self.types[name] = t
             self.globals.append(f"static {C_TYPE[t]} {name}; static int {name}_bad;")
+            self.resets.append(f"{name}_bad = E_ORDER;")
             bad = self.fresh("bad")
             self.put(f"{name} = 0; {name}_bad = 0;", "{")
             with self.Into(self, self.lines, bad):
                 self.put(f"{name} = {self.ex(e)};")
             self.put("}", f"if (0) {{ {bad}: {name}_bad = error; error = OK; }}")
-            self.lets.add(name)
         elif step.kind == "function":
             self.table(step)
         elif step.kind == "collected":
@@ -468,93 +586,58 @@ class Gen:
         else:
             self.array(step)
 
-    def needed(self):
-        """Which steps the results need: name -> None if always, or a test that holds whenever they do."""
-        steps = {(s[0] if isinstance(s, tuple) else s.name): k for k, s in enumerate(self.unit.steps)}
-        owner = {s[1]: a.name for a in self.arrays.values() if a.kind == "collected" for s in a.sizes}
-        ways = {}  # name -> the ways to get to it, each a tuple of tests. An empty one means always.
-
-        def use(name, path):
-            name = owner.get(name, name)
-            if name in steps:
-                known = ways.setdefault(name, [])
-                path = tuple(dict.fromkeys(t for t in path if self.early_enough(t, steps, steps[name])))
-                if path not in known:
-                    known.append(path)
-
-        def visit(e, path):
-            k = e[0]
-            if k in ("get", "call", "var"):
-                use(e[1], path)
-            if k in ("if", "and", "or"):
-                visit(e[1], path)
-                visit(e[2], (*path, ("not", e[1]) if k == "or" else e[1]))
-                if k == "if":
-                    visit(e[3], (*path, ("not", e[1])))
-                return
-            for x in children(e):
-                visit(x, path)
-        for r in self.unit.results:
-            if isinstance(r, Array):
-                use(r.name, ())
-            else:
-                visit(r[0], ())
-        for s in reversed(self.unit.steps):
-            name = s[0] if isinstance(s, tuple) else s.name
-            for path in list(ways.get(name, ())):
-                if isinstance(s, tuple):
-                    visit(s[1], path)
-                    continue
-                for x in s.sizes:
-                    visit(x, path)
-                if s.kind == "sorted":
-                    use(s.body, path)
-                elif s.body is not None:
-                    visit(s.body, path)
-        return {n: None if () in found or len(found) > 8 else fold_or(map(fold_and, found)) for n, found in ways.items()}
-
-    def early_enough(self, test, steps, place):
-        """Can a test be made before the step at this place, and at next to no cost?"""
-        known = {n for n, _ in self.unit.params} | {n for n, k in steps.items() if k < place}
-        sizes = {s[1] for a in self.arrays.values() if a.name in known for s in a.sizes if s[0] == "var"}
-        return free(test) <= known | sizes and tables(test) <= known and not any(x[0] in ("reduce", "call") for x in walk(test))
-
-    def statement(self):
-        """Start a new statement, with a new place for what it wants computed beforehand."""
-        self.prologue = []
-        self.put(self.prologue)
-
     def array(self, a):
         """A list: every element is computed. One that fails is only an error if the program reads it."""
         sizes, wrong = [self.size(a, d) for d in range(len(a.sizes))], self.fresh("bad")
-        self.globals.append(f"static i64 {', '.join(sizes)}; static int {a.name}_fail;")
-        self.put(*(f"{n} = 0;" for n in sizes), f"{a.name}_fail = 0;", "{")
+        self.globals.append(f"static {C_TYPE[a.type]} *{a.name}; static uint8_t *{a.name}_bad; static i64 {', '.join(sizes)}; static int {a.name}_fail;")
+        self.resets.append(f"{' = '.join(sizes)} = 0; {a.name}_fail = E_ORDER; {a.name}_bad = NULL;")
+        cells = " * ".join(sizes)
+        if a.kind == "sorted":
+            self.fetch(self.wanted(a.body, self.have))
+        self.put(f"{a.name}_fail = 0;", "{")
         with self.Into(self, self.lines, wrong):
             found = [self.ex(s) for s in a.sizes]
-        self.put(*(f"{n} = {x};" for n, x in zip(sizes, found)), "}", f"if (0) {{ {wrong}: {a.name}_fail = error; error = OK; }}")
-        self.failing.add(a.name)
-        cells = " * ".join(sizes)
-        self.globals.append(f"static {C_TYPE[a.type]} *{a.name}; static uint8_t *{a.name}_bad;")
-        self.put(f"if ({' > ' + str(MOST) + ' || '}{sizes[0]} > {MOST}) {self.fail('E_MEMORY')}".replace("( > " + str(MOST) + " || ", "("),
-                 f"{a.name} = get(({cells}) * 8); {a.name}_bad = NULL;")
+            if a.kind == "sorted":
+                self.put(f"if ({a.body}_fail) {self.fail(a.body + '_fail')}" if a.body in self.failing else "",
+                         f"for (i64 i = 0; i < {found[0]}; i++) if ({a.body}_bad && {a.body}_bad[i]) {self.fail(f'{a.body}_bad[i]')}" if a.body in self.failing else "",
+                         f"for (i64 i = 0; i < {found[0]}; i++) if ({a.body}[i] != {a.body}[i]) {self.fail('E_NAN')}" if a.type == FLOAT else "")
+            self.put(f"if ({' * '.join(f'(f64){x}' for x in found)} > {MOST}.0 || {found[-1]} > {MOST}) {self.fail('E_MEMORY')}")
+            self.put(*(f"{n} = {x};" for n, x in zip(sizes, found)), f"{a.name} = get(({cells}) * 8);")
+        self.put("}", f"if (0) {{ {wrong}: {a.name}_fail = error; error = OK; arena = outside; {a.name}_done = 2; return; }}")
         if a.kind == "sorted":
-            if a.body in self.failing:
-                self.put(f"if ({a.body}_fail) {{ {a.name}_fail = {a.body}_fail; {sizes[0]} = 0; }}",
-                         f"for (i64 i = 0; i < {sizes[0]}; i++) if ({a.body}_bad && {a.body}_bad[i]) {{ {a.name}_fail = {a.body}_bad[i]; {sizes[0]} = 0; }}")
             self.put(f"sort_{'f64' if a.type == FLOAT else 'bool' if a.type == BOOL else 'i64'}({a.name}, {a.body}, {cells});")
             self.deepest, self.sorts = max(self.deepest, 1), True
             return
         self.types |= {n: INT for n in sizes}
+        self.entries(a, a.body, sizes)
+
+    def entries(self, a, body, sizes):
+        """Fill a list. A test that is the same for all entries is made once, so that only the entries of one side are computed."""
+        if body[0] == "if" and self.settled(body[1]):
+            bad, have = self.fresh("bad"), set(self.have)
+            t = self.fresh()
+            self.put(f"int {t} = 0;", "{")
+            with self.Into(self, self.lines, bad):
+                self.put(f"{t} = {self.ex(body[1])};")
+            self.put("}", f"if (0) {{ {bad}: if ({' * '.join(sizes)}) {a.name}_fail = error; error = OK; arena = outside; {a.name}_done = 2; return; }}", f"if ({t}) {{")
+            self.entries(a, body[2], sizes)
+            self.put("} else {")
+            self.have = set(have)
+            self.entries(a, body[3], sizes)
+            self.put("}")
+            self.have = have
+            return
+        self.need(body)
         context, bad = (), self.fresh("bad")
         for v, s in zip(a.vars, a.sizes):
             self.open(v, ZERO, tidy(s), high=self.size(a, len(context)))
             context = (*context, (v, ZERO, tidy(s)))
-        at = a.vars[0] if len(a.vars) == 1 else f"{a.vars[0]} * {sizes[1]} + {a.vars[1]}"
+        place = a.vars[0] if len(a.vars) == 1 else f"{a.vars[0]} * {sizes[1]} + {a.vars[1]}"
         mark = self.fresh("mark")
         self.put(f"i64 {mark} = n_blocks;")
         with self.Into(self, self.lines, bad):
-            self.put(f"{a.name}[{at}] = {self.ex(a.body, context)};", "continue;")
-        self.put(f"{bad}: release({mark}); if (!{a.name}_bad) {a.name}_bad = keep({cells}); {a.name}_bad[{at}] = error; error = OK;")
+            self.put(f"{a.name}[{place}] = {self.ex(body, context)};", "continue;")
+        self.put(f"{bad}: release({mark}); if (!{a.name}_bad) {a.name}_bad = keep({' * '.join(sizes)}); {a.name}_bad[{place}] = error; error = OK;")
         for _ in a.vars:
             self.close()
 
@@ -562,11 +645,12 @@ class Gen:
         """A list whose length shows only while it is made."""
         n, bad = a.name, self.fresh("bad")
         self.globals.append(f"static {C_TYPE[a.type]} *{n}; static uint8_t *{n}_bad; static i64 {n}_n0, {n}_cap; static int {n}_fail;")
-        self.put(f"{n} = get(8); {n}_bad = NULL; {n}_n0 = {n}_cap = 0; {n}_fail = 0;", "{")
+        self.resets.append(f"{n}_n0 = 0; {n}_fail = E_ORDER; {n}_bad = NULL;")
+        self.need(a.body)
+        self.put(f"{n} = get(8); {n}_n0 = {n}_cap = 0; {n}_fail = 0;", "{")
         with self.Into(self, self.lines, bad):
             self.loop(a.body, (), Total("list", a.type, n))
         self.put("}", f"if (0) {{ {bad}: {n}_fail = error; {n}_n0 = 0; error = OK; }}")
-        self.failing.add(n)
 
     def calls(self, name):
         """Every call of a recursive function: (arguments, loops around it, inside its own body?)."""
@@ -586,24 +670,35 @@ class Gen:
                 return
             for x in children(e):
                 yield from visit(x, ranges, own)
-        for step in self.unit.steps:
+        for key, step in self.steps.items():
+            if key not in self.used:
+                continue
             if isinstance(step, tuple):
                 yield from visit(step[1], {}, False)
             elif step.body is not None and step.kind != "sorted":
                 own = step.name == name
                 ranges = {} if step.kind == "function" else {v: (ZERO, s) for v, s in zip(step.vars, step.sizes)}
                 if step.kind == "function" and not own:
-                    ranges = {v: (lo, ("add", hi, ONE)) for v, (lo, hi) in zip(step.vars, getattr(step, "reach", ()))}
+                    ranges = {v: (lo, ("add", hi, ONE)) for v, (lo, hi) in zip(step.vars, self.reach(step))}
                 yield from visit(step.body, ranges, own)
         for r in self.unit.results:
             if not isinstance(r, Array):
                 yield from visit(r[0], {}, False)
 
+    def reach(self, a):
+        """The range of each argument of a recursive function, as far as it is known."""
+        if not hasattr(a, "reach"):
+            a.reach = ()  # in case the question comes back to this function
+            a.reach = [(lo, hi) for lo, hi, _ in self.shape(a)]
+        return a.reach
+
     def shape(self, a):
         """For each parameter: smallest and largest argument the table holds, and whether to fill it upwards."""
         out = []
         found = list(self.calls(a.name))
-        known = self.types.keys() | {s[1] for x in self.arrays.values() for s in x.sizes if s[0] == "var"}
+        steps = {n for n, s in self.steps.items() if n in self.used and (isinstance(s, tuple) or s.kind != "function")}
+        inputs = {n for n, k in self.unit.params if isinstance(k, Array)} | steps
+        known = {n for n, k in self.unit.params if not isinstance(k, Array)} | steps | {s[1] for n in inputs for s in (self.arrays[n].sizes if n in self.arrays else ()) if s[0] == "var"}
         for d, v in enumerate(a.vars):
             tops, bottoms, up, down = [], [], False, False
             for args, ranges, own in found:
@@ -636,11 +731,10 @@ class Gen:
                     if e[0] in ("eq", "le", "lt", "ne") and ("var", v) in e[1:]:
                         other = e[2] if e[1] == ("var", v) else e[1]
                         tops.append(other)
-            tops = [t for t in tops if t is not None and free(t) <= known]
+            tops = [t for t in tops if t is not None and free(t) <= known and tables(t) <= inputs]
             bottoms = [b for b in bottoms if b is not None and free(b) <= known]
             if not tops:
                 # The arguments come from the data: the largest one of a list that is there already will do.
-                inputs = {n for n, k in self.unit.params if isinstance(k, Array)}
                 for args, ranges, own in found:
                     if not own and len(ranges) == 1 and tables(args[d]) <= inputs and not any(x[0] == "reduce" for x in walk(args[d])):
                         (w, (lo, hi)), = ranges.items()
@@ -664,44 +758,33 @@ class Gen:
         a.reach = [(lo, hi) for lo, hi, _ in shape]
         a.lows = tuple(lo for lo, _, _ in shape)
         a.sizes = [("sub", ("add", hi, ONE), lo) for lo, hi, _ in shape]
-        ctype, n = C_TYPE[a.type], a.name
-        # Without a size there is no table, and every result is computed when it is asked for.
-        self.globals += [f"static i64 {n}_low{d}, {self.size(a, d)};" for d in range(len(shape))]
-        self.put(*(f"{n}_low{d} = {self.size(a, d)} = 0;" for d in range(len(shape))), "{")
+        ctype, n, sizes = C_TYPE[a.type], a.name, [self.size(a, d) for d in range(len(shape))]
+        cells, many = " * ".join(sizes), " * ".join(f"(f64){x}" for x in sizes)
+        params, given = ", ".join(f"i64 {v}" for v in a.vars), ", ".join(a.vars)
+        self.globals += [f"static i64 {n}_low{d}, {x};" for d, x in enumerate(sizes)]
+        self.globals += [f"static {ctype} *{n}; static uint8_t *{n}_state; static Memo {n}_memo = {{.width = {len(a.vars)}}}; static int {n}_ready, {n}_busy; static i64 {n}_work, {n}_most;",
+                         f"static int {n}_slow({params}, {ctype} *result);"]
+        self.resets.append(f"{' = '.join(sizes)} = {' = '.join(f'{n}_low{d}' for d in range(len(shape)))} = 0; {n}_ready = 1; {n}_busy = 0; {n}_memo.cap = {n}_memo.count = 0;")
+        asking, planner, around = self.asking, self.planner, self.loops
+        self.asking, self.loops = False, []
+        # How large the table is. What tells that may not be there yet, or never; a small table does then.
+        self.put("{")
         wrong = self.fresh("bad")
         with self.Into(self, self.lines, wrong):
             ends = [(self.ex(lo), self.ex(hi)) for lo, hi, _ in shape]
-        self.put(*(f"{n}_low{d} = {low}; {self.size(a, d)} = {high} - {n}_low{d} + 1; if ({self.size(a, d)} < 0) {self.size(a, d)} = 0;" for d, (low, high) in enumerate(ends)), "}",
-                 f"if (0) {{ {wrong}: error = OK; }}")
-        cells = " * ".join(self.size(a, d) for d in range(len(shape)))
-        params, given = ", ".join(f"i64 {v}" for v in a.vars), ", ".join(a.vars)
-        self.globals += [f"static {ctype} *{n}; static uint8_t *{n}_state; static Memo {n}_memo = {{.width = {len(a.vars)}}}; static int {n}_ready, {n}_busy; static i64 {n}_work, {n}_most;",
-                         f"static int {n}_slow({params}, {ctype} *result);"]
-        many = " * ".join(f"(f64){self.size(a, d)}" for d in range(len(shape)))
-        loops = any(x[0] == "reduce" for x in walk(a.body))
-        self.put(f"if ({many} > {TABLE}.0 || {many} * 36 > room()) {' '.join(f'{self.size(a, d)} =' for d in range(len(shape)))} 0;",
-                 f"{n} = get(({cells}) * 8); {n}_state = keep({cells}); {n}_memo.cap = {n}_memo.count = 0;",
-                 f"{n}_busy = 0; {n}_ready = !({cells}); {n}_work = 0; {n}_most = {'16' if loops else f'64 + ({cells}) / 32'};")
+        self.put(*(f"{n}_low{d} = {low}; {x} = {high} - {n}_low{d} + 1; if ({x} < 0) {x} = 0;" for d, (x, (low, high)) in enumerate(zip(sizes, ends))), "}",
+                 f"if (0) {{ {wrong}: error = OK; {' '.join(f'{n}_low{d} = 0; {x} = 1024;' for d, x in enumerate(sizes))} }}")
         # Python computes only the results it is asked for. So does this, until it has been asked for so many that filling the whole table in
         # order is no waste. Then the optimiser's version runs, which needs that order.
-        body = []
-        with self.Into(self, body, "failed"):
-            planner, self.planner, around, self.loops = self.planner, None, self.loops, []
-            self.put(f"*result = {self.ex(a.body)};", "return 0;", "failed: return 1;")
-            self.planner, self.loops = planner, around
-        self.functions.append((f"static int {n}_body({params}, {ctype} *result) {{", body))
         context = tuple((v, lo, ("add", hi, ONE)) for v, (lo, hi, _) in zip(a.vars, shape))
         skip, mark, fill = self.fresh("skip"), self.fresh("mark"), []
         cell, inside = self.cell(a, a.vars)
-        made, prologue, around = self.planner and self.planner.made, self.prologue, self.loops
+        questions = planner.questions if planner else 0
         with self.Into(self, fill, "failed"):
-            if self.planner:
-                self.planner.made = {}
-            self.loops, self.building, self.building_vars = [], {a.name}, set(a.vars)
+            self.building, self.building_vars = {a.name}, set(a.vars)
             self.put(f"i64 {n}_mark = n_blocks, {n}_limit = limit; filling++; {n}_busy++; {n}_ready = 1; limit = depth + 64;")
-            self.statement()
             for d, (v, (lo, hi, up)) in enumerate(zip(a.vars, shape)):
-                self.open(v, lo, ("add", hi, ONE), f"{n}_low{d}", f"{n}_low{d} + {self.size(a, d)}", up=up)
+                self.open(v, lo, ("add", hi, ONE), f"{n}_low{d}", f"{n}_low{d} + {sizes[d]}", up=up)
             self.put(f"if ({n}_state[{cell}]) continue;", f"i64 {mark} = n_blocks;")
             with self.Into(self, self.lines, skip):
                 self.put(f"{n}[{cell}] = {self.ex(a.body, context)};", f"{n}_state[{cell}] = 1; continue;")
@@ -709,10 +792,21 @@ class Gen:
             for _ in a.vars:
                 self.close()
             self.put(f"failed: error = OK; release({n}_mark); limit = {n}_limit; {n}_busy--; filling--;")
-        if self.planner:
-            self.planner.made = made
-        self.prologue, self.loops, self.building, self.building_vars = prologue, around, set(), set()
+        self.building, self.building_vars = set(), set()
         self.functions.append((f"static void {n}_fill(void) {{", fill))
+        faster = planner is not None and planner.questions > questions
+        # With a faster way at hand, the steps of the loops count: they must not cost more than filling the table. Without one, only a small part
+        # of the table may be done twice.
+        self.put(f"if ({many} > {TABLE}.0 || {many} * 36 > room()) {' = '.join(sizes)} = 0;",
+                 f"{n} = get(({cells}) * 8); {n}_state = keep({cells}); {n}_ready = !({cells}); {n}_work = 0; {n}_most = patience({f'64 + ({cells}) * 8' if faster else f'64 + ({cells}) / 32'});")
+        body = []
+        with self.Into(self, body, "failed"):
+            self.planner, self.loops, self.meter = None, [], ("steps++;", True) if faster else None
+            self.put("i64 steps = 0;")
+            self.put(f"*result = {self.ex(a.body)};", f"{n}_work += steps; return 0;", f"failed: {n}_work += steps; return 1;")
+            self.planner, self.meter = planner, None
+        self.functions.append((f"static int {n}_body({params}, {ctype} *result) {{", body))
+        self.asking, self.loops = asking, around
         store, load = ("bits_of(*result)", "from_bits(old)") if ctype == "f64" else ("*result", "old")
         self.functions.append((f"static int {n}_slow({params}, {ctype} *result) {{", [
             f"i64 key[] = {{{given}}}, old = 0, cell = {inside} ? {cell} : -1;",
@@ -729,8 +823,8 @@ class Gen:
             f"if (top) {{ {n}_busy = 0; limit = before; if (bad && error == E_BUDGET) {{ error = OK; {n}_fill(); return {n}_slow({given}, result); }} }}",
             f"if (!bad) {{ if (cell >= 0) {{ {n}[cell] = *result; {n}_state[cell] = 1; }} else memo_add(&{n}_memo, key, {store}, 1); return 0; }}",
             "/* A failure is remembered too, unless it only shows that it was too early or too deep to tell. */",
-            f"if (error == E_LATER) {{ if (cell >= 0) {n}_state[cell] = 2; }}",
-            f"else if (error != E_BUDGET && (error != E_DEPTH || depth < deepest / 2)) {{ if (cell >= 0) {n}_state[cell] = 16 + error; else memo_add(&{n}_memo, key, 0, 16 + error); }}",
+            "int code = error == E_LATER ? 2 : error != E_BUDGET && (error != E_DEPTH || depth < deepest / 2) ? 16 + error : 0;",
+            f"if (code && cell >= 0) {n}_state[cell] = code; else if (code) memo_add(&{n}_memo, key, 0, code);",
             "return 1;"]))
 
     def source(self):
@@ -754,14 +848,14 @@ class Gen:
         out += ["typedef struct { void *p; i64 n[2]; i64 i; f64 f; i64 type; } Cell;", "typedef struct { Cell *in, *out; int result; } Job;",
                 "static int compute(Cell *in, Cell *out) {", *params, *self.main, "return OK;", "failed: return error ? error : E_INDEX;", "}",
                 # A deep recursion needs a deep stack, which costs nothing until it is used.
-                "static void *job(void *j) {", "  lowest = (char *)__builtin_frame_address(0) - ((i64)1 << stack_bits) + (1 << 20);",
+                "static void *job(void *j) {", "  arena = &passing; lowest = (char *)__builtin_frame_address(0) - ((i64)1 << stack_bits) + (1 << 20);",
                 "  ((Job *)j)->result = setjmp(escape) ? E_MEMORY : compute(((Job *)j)->in, ((Job *)j)->out); return NULL;", "}",
                 "int naiv_run(Cell *in, Cell *out) {", "  error = OK; depth = 0; fallbacks = 0; filling = 0;", "  Job j = {in, out, 0}; pthread_t t; pthread_attr_t a;",
                 "  for (int bits = 31; bits >= 24; bits--) { /* the deepest stack that the system gives */",
                 "    pthread_attr_init(&a); stack_bits = bits; limit = deepest = ((i64)1 << bits) / 2048;",
                 "    if (pthread_attr_setstacksize(&a, (size_t)1 << bits) || pthread_create(&t, &a, job, &j)) continue;",
                 "    pthread_join(t, NULL); return j.result;", "  }", "  return E_MEMORY;", "}", "void naiv_free(void) { release_all(); }", "i64 naiv_fallbacks(void) { return fallbacks; }"]
-        return "\n".join(flat(out)) + "\n"
+        return "\n".join(x for x in flat(out) if x) + "\n"
 
 
 def written_depth(unit, used):

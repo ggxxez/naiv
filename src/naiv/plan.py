@@ -20,7 +20,7 @@ from collections import namedtuple
 from functools import reduce as fold
 from math import gcd
 
-from .core import FALSE, ONE, TRUE, ZERO, bound, combine, constant, expression, first_hit, free, moves, poly, product, rebuild, scale, substitute, tables, tidy, trim, walk
+from .core import FALSE, ONE, TRUE, ZERO, bare, bound, combine, constant, expression, free, moves, poly, product, rebuild, scale, substitute, tables, tidy, trim, walk
 from .front import Array
 
 # before: lines that run just before the loop starts. up is None for points that arrive one by one, which is no loop to build on.
@@ -121,7 +121,11 @@ class Planner:
         self.why = {}
         self.solved = set()  # reductions that did get a plan in some place
         self.kept = {}  # index -> what it stores for each point
-        self.early = False  # whether the loop being replaced may stop at the first item it meets
+        self.sums = {}  # running sums -> how many there are, as a C function
+        self.parts = []  # what the reduction being replaced asks: (structure or None, how many points it looks at)
+        self.gate = None  # the C variable that says whether these have been made
+        self.questions = 0  # how many questions to structures have been written
+        self.heavy = set()  # structures whose points take loops of their own, for which there is no faster way
 
     # --- entry --------------------------------------------------------------------------------------------------------
 
@@ -134,24 +138,67 @@ class Planner:
         level = max((k for k, l in enumerate(loops) if l.var in inside), default=-1)
         if loops and level < len(loops) - 1 and loops[level + 1].up is not None and any(constant(poly(tidy(("sub", hi, lo)))) is None for _, lo, hi in binders):
             return self.hoist(e, context, total, level)
-        better = trim(reduction(kind, binders, conditions, body), {v: (lo, hi) for v, lo, hi in context})
+        better = trim(reduction(kind, binders, map(bare, conditions), body), {v: (lo, hi) for v, lo, hi in context})
         better = self.solve(self.running_sums(better, context), context)
         plan = self.best(better, context)
         same = len(better[2]) == len(binders)
         if same and (plan.how == "loop" and len(binders) == 1 or plan.cost >= self.price(e) and plan.how != "split"):
             return False
-        back, done, mark = g.fresh("back"), g.fresh("done"), g.fresh("mark")
-        g.put("{", f"i64 {mark} = n_blocks;")
+        # A structure costs about as much as one look at each of its points. So the loop runs as it is written until it has taken as many steps:
+        # if Python gets to little of it, or to nothing, no more is done here.
+        gate, plain, over, start, back, done = (g.fresh(x) for x in ("gate", "plain", "over", "start", "back", "done"))
+        g.put("{", f"i64 {gate}_mark = n_blocks, {gate}_left = I64_MAX;")
+        opening = []
+        g.put(opening)
+        saved, self.parts, self.gate = (self.parts, self.gate), [(x, self.sums[x]) for x in sorted(tables(better) & self.sums.keys())], gate
+        strict, g.strict = g.strict, True
         copy = g.accumulator(e)
         with g.Into(g, g.lines, back):
             self.run(plan, better, context, copy)
+        parts, (self.parts, self.gate), g.strict = list(dict.fromkeys(self.parts)), saved, False
         g.merge(total, copy)
-        g.put(f"goto {done};", f"{back}: error = OK; fallbacks++; release({mark});")
-        saved, g.planner = g.planner, None
-        g.loop(e, context, total)
-        g.planner = saved
+        g.put(f"goto {done};", f"{back}: error = OK; fallbacks++; release({gate}_mark);")
+        planner, g.planner, meter = g.planner, None, g.meter
+        if parts:
+            g.globals.append(f"static int {gate}; static i64 {gate}_seen, {gate}_many;")
+            g.resets.append(f"{gate} = 0; {gate}_seen = 0; {gate}_many = -1;")
+            names = [p for p, _ in parts if p]
+            opening += [f"if (unlikely(!{gate})) {{",
+                        f"if ({gate}_many < 0) {gate}_many = " + " + ".join(f"({p}_done ? 0 : {size})" if p else size for p, size in parts) + ";",
+                        f"if ({gate}_seen < patience({gate}_many)) {{ {gate}_left = {gate}_many - {gate}_seen; goto {plain}; }}",
+                        f"{start}:;", *(f"if (!{p}_done) {p}_make();" for p in names),
+                        *([f"if ({' || '.join(f'{p}_done != 2' for p in names)}) goto {plain};"] if names else []), f"{gate} = 1;", "}"]
+            # Loops inside its steps count too, unless they would run just as long while the structure is made.
+            g.meter = f"if (unlikely(++{gate}_steps > {gate}_left)) goto {over};", not self.heavy & set(names)
+            g.put(f"{plain}: {{", f"i64 {gate}_steps = 0;")
+            trial, accept = g.twin(total)
+            g.loop(e, context, trial)
+            g.put(accept, f"{gate}_seen += {gate}_steps;", "}", f"goto {done};", f"{over}: {gate}_seen = {gate}_many; {gate}_left = I64_MAX; release({gate}_mark); goto {start};")
+        else:
+            g.loop(e, context, total)
+        g.planner, g.meter, g.strict = planner, meter, strict
         g.put(f"{done}:;", "}")
         return True
+
+    def part(self, name, declared, lines, size="0"):
+        """A structure: static variables, and the lines that make it when it is first asked for. `size`: how many points it looks at, in C."""
+        g = self.g
+        g.globals += [f"static {d};" for d in declared]
+        g.lazily(name, lines)
+        self.parts.append((name, size))
+
+    def points(self, low, high):
+        """A C function that says how long a range is, without a loop."""
+        g = self.g
+        name, lines = g.fresh("points"), []
+        asking, g.asking = g.asking, False
+        loops, g.loops = g.loops, []
+        with g.Into(g, lines, "failed"):
+            a, b = g.ex(low), g.ex(high)
+            g.put(f"return {b} <= {a} ? 0 : (u64){b} - (u64){a} < (u64)(I64_MAX >> 3) ? {b} - {a} : I64_MAX >> 3;", "failed: error = OK; return I64_MAX >> 3;")
+        g.asking, g.loops = asking, loops
+        g.functions.append((f"static i64 {name}(void) {{", lines))
+        return f"{name}()"
 
     # --- rewriting before choosing ------------------------------------------------------------------------------------
 
@@ -210,19 +257,22 @@ class Planner:
         return reduction(kind, binders, tuple(map(turn, conditions)), turn(body))
 
     def running_sum(self, v, low, high, conditions, body):
-        g = self.g
+        g, conditions = self.g, tuple(map(bare, conditions))
         made = tidy_names(("sums", low, high, conditions, body), v)
         if made not in self.made:
             s = self.made[made] = g.fresh("sums_")
             g.arrays[s] = Array(s, "int", [("var", f"{s}_n0")], "list", shown="running sum")
             g.types[f"{s}_n0"] = "int"
-            g.prologue.append([f"i64 *{s} = NULL, {s}_n0 = 0; uint8_t *{s}_bad = NULL;"])
-            piece = Piece(tuple(conditions), (), (), {}, None, low, high)
+            g.failing.add(s)
+            piece = Piece(conditions, (), (), {}, None, low, high)
+            self.sums[s] = self.points(low, high)
+            asked = self.parts
             lines, bad = self.scan(v, piece, lambda: g.put(f"{s} = zeroed((many + 1) * 8); {s}_n0 = many + 1;"),
                                    lambda inner: g.put(f"{s}[{v} - {self.first(low)} + 1] = {g.ex(body, inner)};"))
             lines += [f"for (i64 i = 0; i + 1 < {s}_n0; i++) if (__builtin_add_overflow({s}[i], {s}[i + 1], &{s}[i + 1])) goto {bad};", "}",
-                      f"if (0) {{ {bad}: {s}_bad = keep({s}_n0 + 1); memset({s}_bad, E_OVERFLOW, {s}_n0); error = OK; }}"]
-            g.prologue.append(lines)
+                      f"if (0) {{ {bad}: {s}_fail = E_LATER; error = OK; }}"]
+            self.part(s, [f"i64 *{s}, {s}_n0", f"uint8_t *{s}_bad", f"int {s}_fail"], [f"{s} = NULL; {s}_n0 = 0; {s}_bad = NULL; {s}_fail = 0;", *lines])
+            self.parts = asked
         return self.made[made]
 
     def first(self, low):
@@ -235,22 +285,22 @@ class Planner:
         loops, before = g.loops, g.loops[level + 1].before
         key = ("hoist", id(before), e[:5])
         if key not in self.made:
-            kept, bad = g.fresh("kept"), g.fresh("bad")
-            lines = []
-            g.loops = loops[:level + 1]
-            with g.Into(g, lines, bad):
-                value = g.accumulator(e, kept)
-                g.put(f"int {kept}_ok = 0;", "{")
-                inner = context[:level + 1]
-                if not self.into(e, inner, value):
-                    g.loop(e, inner, value)
-                g.put(f"{kept}_ok = 1;", "}", f"{bad}: error = OK;")
-            g.loops = loops
+            kept, lines = g.fresh("kept"), []
+            with g.Into(g, lines):
+                self.made[key] = g.accumulator(e, kept), kept
+                g.put(f"int {kept}_known = 0, {kept}_ok = 0;")
             before.append(lines)
-            self.made[key] = value, kept
-            self.note(e, "computed once, before the loop it does not depend on", 0)
+            self.note(e, "computed once, for all steps of the loop it does not depend on", 0)
         value, kept = self.made[key]
-        g.put(f"if ({kept}_ok) {{")
+        bad = g.fresh("bad")
+        g.put(f"if (unlikely(!{kept}_known)) {{", f"{kept}_known = 1;", "{")
+        asking, g.asking, g.loops = g.asking, False, loops[:level + 1]
+        inner = context[:level + 1]
+        with g.Into(g, g.lines, bad):
+            if not self.into(e, inner, value):
+                g.loop(e, inner, value)
+        g.asking, g.loops = asking, loops
+        g.put(f"{kept}_ok = 1;", "}", f"if (0) {{ {bad}: error = OK; }}", "}", f"if ({kept}_ok) {{")
         g.merge(total, value)
         g.put("} else {")
         saved, g.planner = g.planner, None
@@ -396,6 +446,8 @@ class Planner:
 
     def unequal(self, tests, kind, v, others):
         """x != y: for a sum everything less the equal ones, otherwise the smaller and the larger ones."""
+        if sum(t[0] == "ne" for t in tests) > 6:
+            raise NoPlan("it has too many exceptions")
         for k, t in enumerate(tests):
             if t[0] != "ne":
                 continue
@@ -679,6 +731,7 @@ class Planner:
             t = "f64" if total.type == "float" else "i64"
             lines, bad, skip = [], g.fresh("bad"), g.fresh("skip")
             loops, g.loops = g.loops, []
+            gate, self.gate, asking, g.asking, asked, self.parts = self.gate, None, g.asking, False, self.parts, []
             with g.Into(g, lines, bad):
                 low, high = g.ex(lo), g.ex(hi)
                 g.put(f"{y}_low = {low}; {y}_n = {high} > {low} ? {high} - {low} : 0; {y} = get({y}_n * 8); {y}_has = zeroed({y}_n);")
@@ -688,9 +741,14 @@ class Planner:
                     getattr(self, "ask_" + how)(kind, v, (0, how, piece, window, w), ((w, lo, hi),), part)
                 g.put(f"if ({part.name}_any) {{ {y}[{w} - {y}_low] = {part.name}; {y}_has[{w} - {y}_low] = 1; }}", "continue;", f"{skip}: error = OK; {y}_has[{w} - {y}_low] = 2;")
                 g.close()
-            g.loops = loops
-            g.prologue.append([f"{t} *{y} = NULL; uint8_t *{y}_has = NULL; i64 {y}_low = 0, {y}_n = 0; int {y}_bad = 0;", "{", *lines, "}", f"if (0) {{ {bad}: {y}_bad = 1; error = OK; }}"])
+            g.loops, self.gate, g.asking, inner, self.parts = loops, gate, asking, list(dict.fromkeys(self.parts)), asked
+            self.part(y, [f"{t} *{y}", f"uint8_t *{y}_has", f"i64 {y}_low, {y}_n", f"int {y}_bad"],
+                      [*(f"if (!{p}_done) {p}_make();" for p, _ in inner if p), *self.sums_first(piece, window, lo, hi),
+                       f"{y} = NULL; {y}_has = NULL; {y}_low = {y}_n = 0; {y}_bad = 0;", "{", *lines, "}", f"if (0) {{ {bad}: {y}_bad = 1; error = OK; }}"],
+                      " + ".join([self.points(lo, hi), *(f"({p}_done ? 0 : {size})" if p else size for p, size in inner)]))
+            self.made[made, "parts"] = self.parts[-1]
         y = self.made[made]
+        self.parts.append(self.made[made, "parts"])
         g.put(f"if ({y}_bad || (u64)({w} - {y}_low) >= (u64){y}_n || {y}_has[{w} - {y}_low] == 2) goto {g.label};", f"if ({y}_has[{w} - {y}_low]) {{")
         g.add(total, f"{y}[{w} - {y}_low]")
         g.put("}")
@@ -726,10 +784,9 @@ class Planner:
         elif plan.how == "ask":
             v, asked = plan.data
             part = g.accumulator(reduction("sum", (), (), ONE)) if kind == "any" else total
-            before, self.early = self.early, kind == "any" or first_hit(kind, binders, body)
+            self.questions += 1
             for q in asked:
                 getattr(self, "ask_" + q[1])("sum" if kind == "any" else kind, v, q, context, part)
-            self.early = before
             if kind == "any":
                 g.put(f"if ({part.name} > 0) {total.name} = 1;")
             text = "; ".join(dict.fromkeys(self.describe(q, kind) for q in asked))
@@ -775,11 +832,11 @@ class Planner:
         """
         g = self.g
         lines, bad = [], g.fresh("bad")
-        loops, g.loops = g.loops, []
+        loops, g.loops, asking, g.asking = g.loops, [], g.asking, False
         with g.Into(g, lines, own or bad):
             g.put("{")
             low, high = g.ex(piece.low), g.ex(piece.high)
-            g.put(f"i64 many = {high} > {low} ? {high} - {low} : 0; if (many > {1 << 34}) {g.fail('E_MEMORY')}", *self.worth("many", "goto " + g.label))
+            g.put(f"i64 many = {high} > {low} ? {high} - {low} : 0; if (many > {1 << 34}) {g.fail('E_MEMORY')}")
             before()
             g.open(v, piece.low, piece.high, low, high)
             context, out = ((v, piece.low, piece.high),), g.fresh("out")
@@ -789,13 +846,8 @@ class Planner:
                 body(context)
             g.put("continue;", f"{out}: if (error != E_INDEX && error != E_ZERO) goto {g.label};", "error = OK;")
             g.close(release=False)
-        g.loops = loops
+        g.loops, g.asking = loops, asking
         return lines, bad
-
-    def worth(self, many, leave):
-        """A loop that stops at the first hit may never get far. Then a structure over its whole range is no bargain if that is much longer
-        than the data."""
-        return [f"if ({many} > {1 << 20} + 64 * items) {leave};"] if self.early else []
 
     def index(self, v, piece, key, extra=()):
         """The points of a piece sorted by group and key, with one array for each extra value. Built once, before the statement."""
@@ -803,13 +855,14 @@ class Planner:
         extra = (*extra, ("var", v)) if key is not None and not piece.groups and key != ("var", v) and ("var", v) not in extra else extra
         made = ("index", piece.filters, tuple(f for f, _ in piece.groups), key, piece.low, piece.high, extra)
         # The inner variable has another name in each reduction.
-        made = (*tidy_names(made, v), self.early)
+        made = tidy_names(made, v)
         if made in self.made:
+            self.parts.append(self.made[made, "parts"])
             return self.made[made]
         x = g.fresh("x")
         width = len(piece.groups)
         types = ["f64" if g.type(e) == "float" else "i64" for e in extra]
-        g.prologue.append([f"Index *{x} = NULL; int {x}_bad = 0;", *(f"{t} *{x}_v{k} = NULL;" for k, t in enumerate(types))])
+        size, asked = self.points(piece.low, piece.high), self.parts
 
         def before():
             g.put(f"{x} = index_new({width}, {int(key is not None)}, many);", *(f"{x}_v{k} = get(many * 8);" for k in range(len(extra))))
@@ -821,14 +874,33 @@ class Planner:
             if key is not None:
                 g.put(f"{x}->raw[{x}->n] = {g.ex(key, context)};")
             for k, e in enumerate(extra):
-                g.put(f"{x}_v{k}[{x}->n] = {g.ex(e, context)};")
+                y = g.ex(e, context)
+                if types[k] == "f64":
+                    g.put(f"if (unlikely({y} != {y})) {g.fail('E_FLOAT')}")
+                g.put(f"{x}_v{k}[{x}->n] = {y};")
             g.put(f"{x}->n++;")
+        self.parts, questions = [], self.questions
         lines, bad = self.scan(v, piece, before, body)
+        self.parts = asked
+        if self.questions == questions and any(y[0] == "reduce" for e in (*piece.filters, *(f for f, _ in piece.groups), *([key] if key else []), *extra) for y in walk(e)):
+            self.heavy.add(x)
         lines += [f"index_finish({x});", "}", f"if (0) {{ {bad}: {x}_bad = 1; error = OK; }}"]
-        g.prologue.append(lines)
-        self.made[made] = x
+        self.part(x, [f"Index *{x}", f"int {x}_bad", *(f"{t} *{x}_v{k}" for k, t in enumerate(types))], [*self.sums_first(piece, key, *extra), f"{x} = NULL; {x}_bad = 0;", *lines], size)
+        self.made[made], self.made[made, "parts"] = x, self.parts[-1]
         self.kept[x] = extra
         return x
+
+    def sums_first(self, *said):
+        """The lines that make the running sums which these expressions read."""
+        found = set()
+
+        def look(x):
+            if isinstance(x, str) and x in self.sums:
+                found.add(x)
+            for y in x.items() if isinstance(x, dict) else x if isinstance(x, (tuple, list)) else ():
+                look(y)
+        look(said)
+        return [f"if (!{x}_done) {x}_make();" for x in sorted(found)]
 
     def own(self, end, key, v, _, context):
         """If a bound is the key of the asking item itself, or one more: (that item, one more?)."""
@@ -886,9 +958,11 @@ class Planner:
                 floats = g.type(e) == "float"
                 p = self.derived(x, f"p{k}", ("Two *", f"prefix_twos({x}->n, {x}_v{k}, {x}->order, &{x}_bad)") if floats else ("i128 *", f"prefix_sums({x}->n, {x}_v{k}, {x}->order)"))
                 if floats:
-                    t = g.let("f64", f"two_minus({p}[{r}], {p}[{l}])")
-                    g.put(f"if (unlikely(fabs({t}) < {p}[{x}->n + 1].a) && {l} < {r}) goto {g.label};")
-                    g.add(total, t)
+                    t = g.let("Two", f"two_minus({p}[{r}], {p}[{l}])")
+                    g.put(f"if (unlikely(fabs({t}.a) < {p}[{x}->n + 1].a) && {l} < {r}) goto {g.label};")
+                    g.add(total, f"{t}.a")
+                    if total.exact:
+                        g.add(total, f"{t}.b")
                 else:
                     g.add_product(total, f"({p}[{r}] - {p}[{l}])", ONE, o, context)
         else:
@@ -921,11 +995,13 @@ class Planner:
     def derived(self, x, name, how):
         """Something computed from an index right after it is built, once."""
         ctype, value = how
-        key = (x, name)
+        key, y = (x, name), f"{x}_{name}"
         if key not in self.made:
-            self.made[key] = f"{x}_{name}"
-            self.g.prologue.append([f"{ctype}{x}_{name} = NULL; if (!{x}_bad) {x}_{name} = {value};"])
-        return self.made[key]
+            self.made[key] = y
+            self.part(y, [f"{ctype}{y}"], [f"if (!{x}_done) {x}_make();", f"{y} = NULL; if (!{x}_bad) {y} = {value};"])
+        else:
+            self.parts.append((y, "0"))
+        return y
 
     def ask_wavelet(self, kind, v, q, context, total):
         g = self.g
@@ -941,8 +1017,10 @@ class Planner:
         if (x, "wave", kept) not in self.made:
             w = self.made[x, "wave", kept] = g.fresh("wave")
             values = ", ".join(f"{x}_v{k + 1}" for k in range(len(kept)))
-            g.prologue.append([f"Wave *{w} = NULL; if (!{x}_bad) {{ i64 *values[] = {{{values or 'NULL'}}}; {w} = wave_new({x}->n, {x}_v0, {x}->order, {len(kept)}, values, &{x}_bad); }}"])
+            self.part(w, [f"Wave *{w}"], [f"if (!{x}_done) {x}_make();", f"{w} = NULL; if (!{x}_bad) {{ i64 *values[] = {{{values or 'NULL'}}}; "
+                                          f"{w} = wave_new({x}->n, {x}_v0, {x}->order, {len(kept)}, values, &{x}_bad); }}"])
         w = self.made[x, "wave", kept]
+        self.parts.append((w, "0"))
         l, r = self.find(x, piece, a, b, context, self.mine(x, first, v))
         ranks = []
         for end, none in ((c, "0"), (d, f"{w}->n")):
@@ -953,7 +1031,7 @@ class Planner:
             value = g.ex(end, context)
             g.put(f"if ({value} == I64_MAX) goto {g.label};")
             if mine_ and ("var", v) in self.kept[x]:
-                o = self.derived(x, "seat", ("i64 *", f"seats({x}, {x}_v{self.kept[x].index(('var', v))}, {w})"))
+                o = self.derived(x, "seat", ("i64 *", f"{w} ? seats({x}, {x}_v{self.kept[x].index(('var', v))}, {w}) : NULL"))
                 at = g.let("i64", f"{mine_[0]} - {o}[0]")
                 ranks.append(g.let("i64", f"(u64){at} < (u64){o}[1] && {o}[{at} + 2] >= 0 ? {o}[{at} + 2] + {mine_[1]} : wave_rank_of({w}, {value})"))
             else:
@@ -964,25 +1042,36 @@ class Planner:
             g.add_product(total, f"wave_range({w}, {l}, {r}, {lo}, {hi}, {term})", e if e[0] == "int" else ONE, o, context)
         g.put(close)
 
-    def arrivals(self, v, piece, loop, window, setup, body):
-        """Points enter as `loop` advances. Writes the set-up before the loop and the catching-up here."""
+    def arrivals(self, v, piece, loop, window, declared, setup, body):
+        """Points enter as `loop` advances. Writes what has to be there before the loop, and the catching-up here."""
         g = self.g
         loop = next(l for l in g.loops if l.var == loop)
         s = g.fresh("next")
         low, high = window
         end = high if loop.up else low
-        lines = []
-        loops, g.loops = g.loops, []
-        with g.Into(g, lines, f"{s}_out"):
-            first, last = g.ex(piece.low), g.ex(piece.high)
-            g.put(f"i64 {s}_low = {first}, {s}_high = {last}, {s} = {f'{s}_low' if loop.up else f'{s}_high - 1'}; int {s}_bad = 0;",
-                  f"i64 {s}_many = {s}_high > {s}_low ? {s}_high - {s}_low : 0;")
-            g.put(*self.worth(f"{s}_many", f"{s}_bad = 1, {s}_many = {s}_high = {s}_low = 0"))
-            setup(s)
-            g.put(f"if (0) {{ {s}_out: {s}_bad = 1; error = OK; }}")
+
+        def first():
+            """Lines that set out with no point in."""
+            lines, loops, asking = [], g.loops, g.asking
+            g.loops, g.asking = [], False
+            with g.Into(g, lines, g.fresh("out")):
+                a, b = g.ex(piece.low), g.ex(piece.high)
+                g.put("{", f"{s}_ready = 1; {s}_low = {a}; {s}_high = {b}; {s} = {f'{s}_low' if loop.up else f'{s}_high - 1'};", f"{s}_many = {s}_high > {s}_low ? {s}_high - {s}_low : 0;")
+                setup(s)
+                g.put("}", f"if (0) {{ {g.label}: {s}_bad = 1; error = OK; }}")
+            g.loops, g.asking = loops, asking
+            return lines
         # Declared before anything can jump over it.
-        loop.before.append(lines)
-        g.loops = loops
+        loop.before.append([f"i64 {s}_low = 0, {s}_high = 0, {s} = 0, {s}_many = 0; int {s}_bad = 0, {s}_ready = 0;", *declared])
+        self.parts.append((None, self.points(piece.low, piece.high)))
+        if self.gate:
+            # If the structures are there already, start with the loop. If they are made on the way, what is set up then has to outlive the
+            # loops further in.
+            loop.before.append([f"if ({self.gate}) {{", *first(), "}"])
+            g.globals.append(f"static Arena {s}_arena;")
+            g.put(f"if (unlikely(!{s}_ready)) {{", f"Arena *{s}_outside = use(&{s}_arena);", *first(), f"arena = {s}_outside;", "}")
+        else:
+            loop.before.append(first())
         stop = g.ex(end, ((loop.var, loop.low, loop.high),))
         bad, skip = g.fresh("bad"), g.fresh("skip")
         g.put(f"if ({s}_bad) goto {g.label};")
@@ -1016,23 +1105,28 @@ class Planner:
             x = self.index(v, piece, key, (("var", v),))
             self.places(x)
         cells = [g.fresh("cell") for _ in mine]
+        exact = total.exact  # then each cell has a second one for its rounding errors
+        declared = []
+        for k, t in zip(cells, types):
+            wide = "i128" if summing and t == "i64" else t
+            if ranked or position:
+                declared.append(f"{'Counts' if counting else 'Fenwick' if summing else f'Tree_{kind}_{t}'} *{k} = NULL;")
+            elif x:
+                declared.append(f"{wide} *{k} = NULL; uint8_t *{k}_any = NULL; f64 *{k}_c = NULL;")
+            else:
+                declared.append(f"{wide} {k} = 0; int {k}_any = 0; f64 {k}_c = 0;")
 
         def setup(s):
             if x:
                 g.put(f"if ({x}_bad) {s}_bad = 1;")
-            for k, t in zip(cells, types):
+            for k in cells:
                 size = f"{x}->n" if ranked else f"{x}->groups" if x else f"{s}_many"
                 if x:
                     size = f"({x}_bad ? 0 : {size})"
                 if ranked or position:
-                    if summing:
-                        g.put(f"Counts *{k} = counts_new({size});" if counting else f"Fenwick *{k} = fenwick_new({size});")
-                    else:
-                        g.put(f"Tree_{kind}_{t} *{k} = tree_new_{kind}_{t}({size});")
+                    g.put(f"{k} = {'counts_new' if counting else 'fenwick_new' if summing else f'tree_new_{kind}_{types[cells.index(k)]}'}({size});")
                 elif x:
-                    g.put(f"{'i128' if summing and t == 'i64' else t} *{k} = zeroed({size} * 16); uint8_t *{k}_any = zeroed({size});")
-                else:
-                    g.put(f"{'i128' if summing and t == 'i64' else t} {k} = 0; int {k}_any = 0;")
+                    g.put(f"{k} = zeroed({size} * 16); {k}_any = zeroed({size});" + (f" {k}_c = zeroed({size} * 8);" if exact else ""))
 
         def body(s, inner):
             at = f"{v} - {s}_low"
@@ -1041,12 +1135,19 @@ class Planner:
                 g.put(f"if ({at} < 0) continue;")  # one that `scan` has left out
             for k, t, e in zip(cells, types, mine):
                 y = g.ex(e, inner)
+                if t == "f64":
+                    g.put(f"if (unlikely({y} != {y})) {g.fail('E_FLOAT')}")
                 if ranked or position:
                     g.put(f"counts_add({k}, {at});" if counting else f"fenwick_add({k}, {at}, {y});" if summing else f"tree_add_{kind}_{t}({k}, {at}, {y});")
                     continue
-                cell, seen = (f"{k}[{x}->group[{x}_point[{v} - {x}_first]]]", f"{k}_any[{x}->group[{x}_point[{v} - {x}_first]]]") if x else (k, f"{k}_any")
+                at_ = f"[{x}->group[{x}_point[{v} - {x}_first]]]" if x else ""
+                cell, seen = f"{k}{at_}", f"{k}_any{at_}"
+                if exact and t == "f64":
+                    n = g.fresh()
+                    g.put(f"f64 {n} = {cell} + {y}; {k}_c{at_} += fabs({cell}) >= fabs({y}) ? ({cell} - {n}) + {y} : ({y} - {n}) + {cell}; {cell} = {n}; {seen} = 1;")
+                    continue
                 g.put(f"{cell} += {y};" if summing else f"if (!{seen} || {y} {'<' if kind == 'min' else '>'} {cell}) {cell} = {y};", f"{seen} = 1;")
-        s = self.arrivals(v, piece, loop, (low, high), setup, body)
+        s = self.arrivals(v, piece, loop, (low, high), declared, setup, body)
         if ranked:
             l, r = self.find(x, piece, a, b, context, self.mine(x, key, v))
         elif position:
@@ -1072,6 +1173,8 @@ class Planner:
             if summing:
                 if t == "f64":
                     g.add(total, cell)
+                    if exact:
+                        g.add(total, f"{k}_c[{i}]" if x else f"{k}_c")
                 else:
                     g.add_product(total, cell, ONE, o, context)
             else:
@@ -1093,11 +1196,13 @@ class Planner:
 
     def places(self, x):
         """For each value of the inner variable: its sorted position and its point number, or -1."""
+        y = f"{x}_seats"
         if (x, "place") in self.made:
+            self.parts.append((y, "0"))
             return
         self.made[x, "place"] = True
-        self.g.prologue.append([
-            f"i64 {x}_first = 0, {x}_span = 0, *{x}_place = NULL, *{x}_point = NULL;",
+        self.part(y, [f"i64 {x}_first, {x}_span, *{x}_place, *{x}_point"], [
+            f"if (!{x}_done) {x}_make();", f"{x}_first = {x}_span = 0; {x}_place = {x}_point = NULL;",
             f"if (!{x}_bad && {x}->n) {{ i64 n = {x}->n; {x}_first = {x}_v0[0]; i64 span = {x}_span = {x}_v0[n - 1] - {x}_first + 1; {x}_place = get(span * 8); {x}_point = get(span * 8);",
             f"memset({x}_place, 255, span * 8); memset({x}_point, 255, span * 8);",
             f"for (i64 i = 0; i < n; i++) {{ {x}_place[{x}_v0[{x}->order[i]] - {x}_first] = i; {x}_point[{x}_v0[i] - {x}_first] = i; }} }}"])
@@ -1113,15 +1218,18 @@ class Planner:
         def add(inner):
             m, c = g.ex(slope, inner), g.ex(start, inner)
             g.put(f"if ({m} == I64_MIN || {c} == I64_MIN) {g.fail('E_OVERFLOW')}", f"lines_add({t}, {sign}{m}, {sign}{c});")
-        span = f"lines_new({t}_from, {t}_to)"
-        g.prologue.append(self.reach(t, at, context))
+        asked = self.parts
+        self.parts = []
+        lines = self.reach(t, at, context)
         if loop is None:
-            g.prologue.append([f"Lines *{t} = NULL; int {t}_bad = 0;"])
-            lines, bad = self.scan(v, piece, lambda: g.put(f"{t} = {span};"), add)
-            g.prologue.append([*lines, "}", f"if (0) {{ {bad}: {t}_bad = 1; error = OK; }}"])
+            more, bad = self.scan(v, piece, lambda: g.put(f"{t} = lines_new({t}_from, {t}_to, many);"), add)
+            lines += [f"{t} = NULL; {t}_bad = 0;", *more, "}", f"if (0) {{ {bad}: {t}_bad = 1; error = OK; }}"]
+        self.parts = asked
+        self.part(t, [f"i64 {t}_from, {t}_to", *([f"Lines *{t}", f"int {t}_bad"] if loop is None else [])], [*self.sums_first(piece, at), *lines], self.points(piece.low, piece.high))
+        if loop is None:
             g.put(f"if ({t}_bad) goto {g.label};")
         else:
-            self.arrivals(v, piece, loop, window, lambda s: g.put(f"Lines *{t} = {span};"), lambda s, inner: add(inner))
+            self.arrivals(v, piece, loop, window, [f"Lines *{t} = NULL;"], lambda s: g.put(f"{t} = lines_new({t}_from, {t}_to, {s}_many);"), lambda s, inner: add(inner))
         x, y = g.ex(at, context), g.fresh()
         g.put(f"i128 {y}; if ({x} > {t}_to || {x} < {t}_from) goto {g.label};", f"if (lines_best({t}, {x}, &{y})) {{")
         if outer != ZERO:
@@ -1133,13 +1241,14 @@ class Planner:
     def reach(self, t, at, context):
         """The range of points at which lines will be compared: the narrower it is, the faster."""
         g = self.g
-        wide = [f"i64 {t}_from = -((i64)1 << 62), {t}_to = (i64)1 << 62;"]
+        wide = [f"{t}_from = -((i64)1 << 62); {t}_to = (i64)1 << 62;"]
         used = [c for c in context if c[0] in free(at)]
         if len(used) != 1 or any(n in g.building for n in tables(at)) or (free(used[0][1]) | free(used[0][2])) & {c[0] for c in context}:
             return wide
         (w, lo, hi), = used
         lines, bad = wide, g.fresh("bad")
-        inside, loops, g.loops = [], g.loops, []
+        inside, loops, asking = [], g.loops, g.asking
+        g.loops, g.asking = [], False
         with g.Into(g, inside, bad):
             g.put("{", "i64 low = I64_MAX, high = I64_MIN;")
             g.open(w, lo, hi)
@@ -1147,7 +1256,7 @@ class Planner:
             g.put(f"if ({x} < low) low = {x};", f"if ({x} > high) high = {x};")
             g.close()
             g.put(f"if (low <= high && low >= {t}_from && high <= {t}_to) {{ {t}_from = low; {t}_to = high; }}", "}", f"if (0) {{ {bad}: error = OK; }}")
-        g.loops = loops
+        g.loops, g.asking = loops, asking
         return [*lines, *inside]
 
     # --- convolution --------------------------------------------------------------------------------------------------
@@ -1228,12 +1337,13 @@ class Planner:
         made = ("convolution", tidy_names((piece.filters, factor, piece.low, piece.high), v), tidy_names((tuple(right), other), s), turn, least, most)
         close = self.guarded(piece, context)
         if made not in self.made:
-            y = g.fresh("conv")
-            g.prologue.append([f"i64 *{y} = NULL, {y}_low = 0, {y}_n = 0; int {y}_bad = 0;"])
+            y, asked = g.fresh("conv"), self.parts
+            self.parts = []
 
             def before():
                 g.put(f"i64 {y}_from = {g.ex(piece.low)}; i64 *{y}_a = zeroed(many * 8), {y}_many = many;")
             lines, bad = self.scan(v, piece, before, lambda inner: g.put(f"{y}_a[{v} - {y}_from] = {g.ex(factor, inner)};"))
+            asking, g.asking = g.asking, False
             with g.Into(g, lines, bad):
                 a, b = g.ex(least), g.ex(most)
                 # s = turn * j + shift covers this range:
@@ -1253,9 +1363,12 @@ class Planner:
                 g.loops = loops
                 g.put(f"{y} = get(({y}_n > 0 ? {y}_n : 0) * 8); if ({y}_n > 0 && correlate({y}_a, {y}_many, {y}_b, {y}_sn, {turn}, {y}, {y}_n)) {y}_bad = 1;", "}")
             lines.append(f"if (0) {{ {bad}: {y}_bad = 1; error = OK; }}")
-            g.prologue.append(lines)
-            self.made[made] = y
+            g.asking, self.parts = asking, asked
+            self.part(y, [f"i64 *{y}, {y}_low, {y}_n", f"int {y}_bad"], [*self.sums_first(piece), f"{y} = NULL; {y}_low = {y}_n = 0; {y}_bad = 0;", *lines],
+                      f"{self.points(piece.low, piece.high)} + {self.points(least, most)}")
+            self.made[made], self.made[made, "parts"] = y, self.parts[-1]
         y = self.made[made]
+        self.parts.append(self.made[made, "parts"])
         d = g.ex(shift, context)
         g.put(f"if ({y}_bad) goto {g.label};")
         g.add_product(total, f"{y}[{d} - {y}_low]", ONE, outer, context)
@@ -1296,7 +1409,9 @@ def show(e, inside=0) -> str:
         return plain_name(e[1]) + "".join(f"[{show(x)}]" for x in e[2:])
     if k == "call":
         return f"{plain_name(e[1])}({', '.join(map(show, e[2:]))})"
-    if k in ("fkey", "float_", "exact"):
+    if k == "at":
+        return show(e[2], inside)
+    if k in ("fkey", "float_", "exact", "sure"):
         return show(e[1], inside)
     if k == "reduce":
         loops = " ".join(f"for {plain_name(v)} in range({show(lo)}, {show(hi)})" for v, lo, hi in e[2])
