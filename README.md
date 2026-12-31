@@ -46,16 +46,16 @@ It depends on the size of the data, because the algorithm changes. The same loop
 
 | Program | Items | Python | C, 1 thread | C, 4 threads | naiv | naiv against C, 1 thread |
 |---|---|---|---|---|---|---|
-| `charged_twice`, two loops | 1,000,000 | ~3 hours | ~46 s | ~12 s | **0.53 s** | 87 times |
-| | 10,000,000 | ~14 days | ~77 minutes | ~20 minutes | **7.8 s** | 590 times |
-| `inversions`, two loops | 1,000,000 | ~4 hours | ~28 s | ~8 s | **0.12 s** | 230 times |
-| | 10,000,000 | ~18 days | ~47 minutes | ~13 minutes | **3.6 s** | 790 times |
-| `longest_rise`, two loops | 1,000,000 | ~6 hours | ~27 s | - | **0.24 s** | 110 times |
-| | 10,000,000 | ~24 days | ~45 minutes | - | **4.6 s** | 590 times |
-| `cheapest_trip`, two loops | 1,000,000 | ~15 hours | ~2 minutes | - | **0.23 s** | 530 times |
-| | 10,000,000 | ~63 days | ~3 hours | - | **2.7 s** | 4,500 times |
-| `rising_triples`, three loops | 100,000 | ~65 days | ~65 minutes | ~21 minutes | **0.01 s** | 320,000 times |
-| | 1,000,000 | ~179 years | ~45 days | ~15 days | **0.25 s** | 16,000,000 times |
+| `charged_twice`, two loops | 1,000,000 | ~3 hours | ~46 s | ~12 s | **0.52 s** | 88 times |
+| | 10,000,000 | ~14 days | ~77 minutes | ~20 minutes | **7.0 s** | 650 times |
+| `inversions`, two loops | 1,000,000 | ~4 hours | ~28 s | ~7 s | **0.14 s** | 200 times |
+| | 10,000,000 | ~18 days | ~47 minutes | ~12 minutes | **2.6 s** | 1,100 times |
+| `longest_rise`, two loops | 1,000,000 | ~6 hours | ~27 s | - | **0.28 s** | 98 times |
+| | 10,000,000 | ~23 days | ~45 minutes | - | **4.9 s** | 560 times |
+| `cheapest_trip`, two loops | 1,000,000 | ~15 hours | ~63 s | - | **0.23 s** | 280 times |
+| | 10,000,000 | ~61 days | ~104 minutes | - | **2.6 s** | 2,400 times |
+| `rising_triples`, three loops | 100,000 | ~65 days | ~65 minutes | ~16 minutes | **0.01 s** | 310,000 times |
+| | 1,000,000 | ~179 years | ~45 days | ~11 days | **0.27 s** | 15,000,000 times |
 
 `~` marks times scaled up from a smaller run; times differ by up to a half from run to run. The C is `gcc -O3` with 32-bit numbers and AVX-512, by hand where the compiler finds no vectors,
 so it is close to the best these loops can do. Reproduce with `python bench/bench.py`.
@@ -68,14 +68,15 @@ What naiv gives you is most of that speed without anyone having to write or read
 Whenever Python gives an answer, naiv gives the same one, or refuses the program with a line number and a reason. That is tested, not proved:
 
 - `tests/fuzz.py` writes random programs of two kinds, those that naiv takes apart and those that people write, and compares naiv with Python on random data. The last
-  long run tried **22,600 programs** on up to 12 inputs each and found no wrong answer.
-- Random programs only find what their author thought of. So three rounds of independent testers (AI agents with one task: break it) wrote programs by hand and read the
-  source. They found about 180 problems, many of them wrong answers without a message: a `break` before counting, a helper that sorts the list it is given, two threads at once.
-  Each one is fixed or refused now, is a test in [tests/test_reports.py](tests/test_reports.py), and its shape is part of the random programs. Of 1,342 programs
-  they wrote by hand, 1,140 agree with Python on every input, 196 are refused, and six meet the exceptions below or never end in Python itself.
+  long run tried **14,700 programs** on up to 12 inputs each and found no wrong answer.
+- Random programs only find what their author thought of. So four rounds of independent testers (AI agents with one task: break it) wrote programs by hand and read the
+  source. They found about 210 problems, many of them wrong answers without a message: a `break` before counting, a helper that sorts the list it is given, two threads at once.
+  Each one is fixed or refused now, is a test in [tests](tests), and its shape is part of the random programs. Of 1,756 programs
+  they wrote by hand, 1,499 agree with Python on every input, 251 are refused, and six meet the exceptions below or never end in Python itself.
 - `naiv check yours.py` compares your own functions with Python.
-- Nothing is built before the plain loops have taken as many steps as building it would. So a program does not get slower because Python would have stopped early, and if
-  something goes wrong on the fast path, the loops run as they are written.
+- The plain loops start first, and nothing is built before they have taken as many steps as building it would. Whatever is computed ahead of time has a limit: if it takes
+  much longer than they have, it stops, and they go on. So a program should not get slower because Python would have stopped early ([tests/test_effort.py](tests/test_effort.py)),
+  and if something goes wrong on the fast path, the loops run as they are written.
 
 Two exceptions. A whole number beyond 64 bits, or beyond 2^53 where it meets a float, is an error, not a wrong number. A sum of floats is added in another order, so its
 last digits can differ, and a comparison with a limit can go the other way. If Python itself stops with an error, naiv may still give an answer. Where a program mixes types, a value can come back as an equal one of

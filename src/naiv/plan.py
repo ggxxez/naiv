@@ -48,6 +48,8 @@ def alternatives(e, want=True):
     A test is ("lt", p): p < 0, ("eq", p): p == 0, ("ne", p): p != 0 for whole-number polynomials p, or ("is", expression, truth).
     """
     k = e[0]
+    if k == "at":
+        return alternatives(e[2], want)
     if k == "bool":
         return [[]] if e[1] == want else []
     if k == "not":
@@ -148,7 +150,7 @@ class Planner:
         level = self.outside(e)
         if level is not None:
             return self.hoist(e, context, total, level)
-        better = trim(reduction(kind, binders, map(bare, conditions), body), {v: (lo, hi) for v, lo, hi in context})
+        better = trim(reduction(kind, binders, conditions, body), {v: (lo, hi) for v, lo, hi in context})
         better = self.solve(self.running_sums(better, context), context)
         plan = self.best(better, context)
         same = len(better[2]) == len(binders)
@@ -268,9 +270,9 @@ class Planner:
         """i + j == k fixes j: put k - i in its place and drop its loop."""
         _, kind, binders, conditions, body, _ = e
         for c in conditions:
-            if c[0] != "eq":
+            if bare(c)[0] != "eq":
                 continue
-            p = combine(poly(c[1]), poly(c[2]), -1)
+            p = combine(poly(bare(c)[1]), poly(bare(c)[2]), -1)
             for v, lo, hi in binders:
                 me = (("var", v),)
                 rest = {m: x for m, x in p.items() if m != me}

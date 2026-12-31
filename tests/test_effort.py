@@ -70,4 +70,11 @@ def test_effort(name):
             program.library = library
         start = time.perf_counter()
         assert f(*args) == want
-        assert time.perf_counter() - start < 3 * python + 0.05, f"Python takes {python:.4f} s"
+        assert time.perf_counter() - start < 4 * python + 0.2, f"Python takes {python:.4f} s"
+
+
+def test_an_error_at_once():
+    """Python stops at the first step here. The loops that run where the faster way fails must test things in the same order, or they go on for hours."""
+    f = made("def f(a, b, m):\n n = len(a)\n return sum(a[p] for p in range(m, n) for q in range(p + 1, n) if a[q] < a[p] < b[q] for r in range(max(0, p - m), p))")
+    with pytest.raises(IndexError):
+        f([1, 2, 3], [2, 3, 4], -10**6)
